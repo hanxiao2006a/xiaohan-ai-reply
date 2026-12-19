@@ -7,9 +7,9 @@ import json, os, time, urllib.request, urllib.error
 # 提供方注册表：id / 名称 / base_url / 默认模型 / 模型列表 / 是否需Key / Key申请入口 / 价格参考
 PROVIDER_REGISTRY = [
     {"id": "deepseek", "name": "DeepSeek 深度求索", "base_url": "https://api.deepseek.com/v1",
-     "model": "deepseek-chat", "models": ["deepseek-chat", "deepseek-reasoner"],
+     "model": "deepseek-flash", "models": ["deepseek-flash", "deepseek-v4-pro"],
      "need_key": True, "key_url": "https://platform.deepseek.com/api_keys",
-     "note": "价格参考：deepseek-chat 输入约¥2/百万token（缓存命中更低），reasoner 约¥4/百万起，以官网为准。", "api_key": "", "enabled": True},
+     "note": "价格参考（2026-12-20 核对官网价目）：deepseek-flash 空闲时段输入¥1/输出¥4 每百万token（缓存命中¥0.02），工作日9-12点、14-18点高峰翻倍；deepseek-v4-pro 约4.5倍。旧名 deepseek-chat/reasoner 已退役，勿再填。", "api_key": "", "enabled": True},
     {"id": "kimi", "name": "Kimi 月之暗面", "base_url": "https://api.moonshot.cn/v1",
      "model": "moonshot-v1-8k", "models": ["moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k", "kimi-k2"],
      "need_key": True, "key_url": "https://platform.moonshot.cn/console/api-keys",

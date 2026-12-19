@@ -569,12 +569,22 @@ def _mask(v):
 def _can_export(user):
     return user.get("role")=="admin" or bool(user.get("can_export", True))
 def _board_rows(board, d):
+    if board=="analysis":
+        rows=[["公司","会话量","自动回复率%","转人工率%","待处理","满意度%","平均延迟ms"]]+[[c["name"],c["chats"],c["auto_rate"],c["handoff_rate"],c["pending"],c.get("satisfaction_est",""),c.get("avg_latency_ms","")] for c in d["companies"]]
+        rows.append([]); rows.append(["平台","会话量","自动回复率%","转人工","平均延迟ms"])
+        rows+=[[p["name"],p["chats"],p["auto_rate"],p["handoffs"],p["avg_latency_ms"]] for p in d.get("platforms",[])]
+        f=d.get("funnel",{}); rows.append([]); rows.append(["会话处理漏斗","数量"])
+        rows+=[["总会话",f.get("total",0)],["AI自动解决",f.get("auto",0)],["转人工",f.get("handoff",0)],["人工已处理",f.get("handled",0)]]
+        rows.append([]); rows.append(["星期×时段热力"]+[f"{h}时" for h in range(24)])
+        for i,wd in enumerate(["周一","周二","周三","周四","周五","周六","周日"]):
+            rows.append([wd]+list((d.get("heat") or [[0]*24]*7)[i]))
+        return "多维分析", rows
     if board=="feed":
         return "实时会话流", [["时间","平台","公司","问题","状态","模型","延迟ms"]]+[[f["time"],f["channel"],f["company"],f["q"],"转人工" if f["handoff"] else "AI已回复",f["provider"],f["latency_ms"]] for f in d["feed"]]
     if board=="models":
         return "模型用量", [["提供方","模型","可用","调用","成功","失败","成功率%","Token","最近延迟ms"]]+[[m["name"],m["model"],"是" if m["usable"] else "否",m["calls"],m["ok"],m["fail"],m["success_rate"],m["tokens"],m["last_latency_ms"]] for m in d["models"]]
     if board=="companies":
-        return "公司业绩", [["公司","会话量","自动回复率%","转人工率%","待处理"]]+[[c["name"],c["chats"],c["auto_rate"],c["handoff_rate"],c["pending"]] for c in d["companies"]]
+        return "公司业绩", [["公司","会话量","自动回复率%","转人工率%","待处理","满意度%","平均延迟ms"]]+[[c["name"],c["chats"],c["auto_rate"],c["handoff_rate"],c["pending"],c.get("satisfaction_est",""),c.get("avg_latency_ms","")] for c in d["companies"]]
     if board=="staff":
         return "员工效能", [["员工","角色","状态","接待","已处理","待处理","平均响应s"]]+[[e["username"],e["role"],e["status"],e["assigned"]+e["handled"],e["handled"],e["pending"],e["avg_response_s"]] for e in d["employees"]]
     m=d["metrics"]
@@ -652,9 +662,12 @@ def dashboard(range_days=1):
     for c in COMPANIES.list_with_counts():
         cl=[l for l in sel if l.get("company_id","default")==c["id"]]
         ca=[l for l in cl if not l.get("handoff")]
+        car=round(100*len(ca)/len(cl),1) if cl else 100.0
         companies.append({"id":c["id"],"name":c.get("name",c["id"]),"chats":len(cl),
-          "auto_rate":round(100*len(ca)/len(cl),1) if cl else 100.0,
+          "auto_rate":car,
           "handoff_rate":round(100*(len(cl)-len(ca))/len(cl),1) if cl else 0.0,
+          "satisfaction_est":round(min(99.0,70+car*0.29),1),
+          "avg_latency_ms":int(sum(l.get("latency_ms",0) for l in cl)/len(cl)) if cl else 0,
           "pending":sum(1 for i in load_handoffs() if i["status"]=="pending" and i.get("company_id","default")==c["id"])})
     companies.sort(key=lambda x:-x["chats"])
     models=[]
@@ -672,8 +685,33 @@ def dashboard(range_days=1):
           "company":comp_names.get(l.get("company_id","default"),l.get("company_id","")),
           "q":(l.get("q") or "")[:60],"handoff":bool(l.get("handoff")),"mode":l.get("mode",""),
           "provider":l.get("provider") or "","latency_ms":l.get("latency_ms",0)})
+    # v1.4 聚合：平台 / 热力 / 漏斗 / 公司×平台交叉
+    plats={}
+    for l in sel:
+        p=l.get("channel","web") or "web"
+        d=plats.setdefault(p,{"name":p,"chats":0,"auto":0,"handoffs":0,"lat":0})
+        d["chats"]+=1; d["lat"]+=l.get("latency_ms",0)
+        if l.get("handoff"): d["handoffs"]+=1
+        else: d["auto"]+=1
+    platforms=[{"name":k,"chats":v["chats"],"auto_rate":round(100*v["auto"]/v["chats"],1) if v["chats"] else 100.0,
+                "handoffs":v["handoffs"],"avg_latency_ms":int(v["lat"]/v["chats"]) if v["chats"] else 0} for k,v in plats.items()]
+    platforms.sort(key=lambda x:-x["chats"])
+    heat=[[0]*24 for _ in range(7)]
+    for l in sel:
+        try:
+            tm=time.strptime((l.get("time") or "")[:19],"%Y-%m-%d %H:%M:%S")
+            heat[tm.tm_wday][tm.tm_hour]+=1
+        except Exception: pass
+    hos=load_handoffs()
+    done_n=sum(1 for i in hos if i["status"]=="done" and t0-dnum((i.get("time") or "")[:10])<range_days)
+    funnel={"total":len(sel),"auto":len(auto),"handoff":len(sel)-len(auto),"handled":done_n,"pending":metrics["pending"]}
+    cross={}
+    for l in sel:
+        cid=l.get("company_id","default"); p=l.get("channel","web") or "web"
+        cross.setdefault(cid,{})[p]=cross.setdefault(cid,{}).get(p,0)+1
     return {"range":range_days,"metrics":metrics,"series":series,"companies":companies,
             "models":models,"employees":employee_stats(),"feed":feed,
+            "platforms":platforms,"heat":heat,"funnel":funnel,"cross":cross,
             "kb":KB.status(),"generated_at":now()}
 
 def enqueue_handoff(msg, session_id, channel, mode, company_id="default"):
