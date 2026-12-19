@@ -1,4 +1,4 @@
-晓寒AI回复系统 · HTML 单文件全功能版 v1.0.2 使用说明
+晓寒AI回复系统 · HTML 单文件全功能版 v1.0.3 使用说明
 ================================================
 
 一、打开方式
@@ -17,14 +17,14 @@
 - 改密码、重置员工密码、导入数据包等关键操作，系统会写入后回读校验，校验通过才提示成功；
   若保存失败会明确提示（不会假装成功），请按提示导出备份后重试。
 - 换设备或备份：进入「数据与设置」→「导出全量数据包 JSON」；到新设备打开同一个 HTML 后「导入数据包」即可迁移。
-- 导出时默认不包含模型 API Key（防泄露），迁移后到「模型网关」重新填 Key 即可；如需连 Key 一起迁移，可勾选「导出时包含模型 API Key」。
+- 导出时默认不包含模型 API Key（防泄露），迁移后到「大模型」/「Agent智能体」板块重新填 Key 即可；如需连 Key 一起迁移，可勾选「导出时包含模型 API Key」。
 - 启动自检：主数据损坏时会自动恢复上一份备份（账号不丢）；备份也不可用时才弹出恢复提示，
   可导入数据包或重置演示数据，损坏原文会被保留备查。
 
 三、功能清单
 1. 数据看板：总览 / 会话流 / 模型用量 / 公司业绩 / 员工效能 / 多维分析 6 个看板；
    环形图、柱状图、折线图、漏斗图可切换；近 7/30/90 天或全部范围；可导出看板 CSV、会话 CSV。
-2. 智能回复：选公司与检索范围后新建会话提问。回复顺序可在「模型网关」切换：
+2. 智能回复：选公司与检索范围后新建会话提问。当前回复大脑可在「大模型」与「Agent智能体」两个板块切换：
    本地优先＝FAQ/知识库先答、答不上再调所选智能体；智能体作大脑＝所有问答优先走所选智能体
    （带知识库上下文），失败回退 FAQ/本地知识库；仍答不上自动转人工。英文提问用英文答。
 3. 话术助手：粘贴电商/微信平台的客户问题，一键生成可编辑回复并复制（不会自动发到外部平台）。
@@ -33,43 +33,64 @@
    与 pdf/docx/xlsx/xls（首次解析需联网加载解析库）；也可粘贴文本直接入库。
 6. FAQ：增删改、启停、导入导出 JSON/CSV、下载 CSV 模板；FAQ 命中优先于知识库和模型。
 7. 晓寒词典：内嵌精简词典（英文 12000、中文 12000、汉字 3000、成语 1500），顶部「查词」按钮可弹窗查询。
-8. 模型与智能体网关：GPT（OpenAI 官方）/ OpenClaw 本地网关 / WorkBuddy（腾讯智能体平台）/
-   DeepSeek / Kimi / 通义千问 / 智谱 GLM / 豆包 / 文心 / 混元 / MiniMax / 本地 Ollama 等 OpenAI 兼容预设，
-   以及通用智能体 Webhook（Hermes/自建 Agent/非兼容接口兜底）；每个接入卡片可设为当前智能体并发送测试句；
-   支持「智能体作大脑」开关，调用用量计入数据看板。
+8. 大模型与 Agent智能体（两个独立板块）：
+   - 「大模型」板块：DeepSeek / GPT / Kimi / 通义千问 / 智谱 GLM / 豆包模型 / 文心 / 混元 / MiniMax /
+     本地 Ollama / 自定义等 OpenAI 兼容大模型预设。
+   - 「Agent智能体」板块：OpenClaw / WorkBuddy / Codex / 豆包智能体 / 谷歌 Gemini / Hermes Agent /
+     通用智能体 Webhook 等智能体预设卡片，每张卡可填地址/Key/模型、测试连接、设为当前回复大脑。
+   - 两个板块顶部都有「当前回复大脑」：大模型与 Agent 智能体二选一生效，切换即生效、互斥显示；
+     支持「智能体作大脑」开关，调用用量计入数据看板。
 9. 员工管理：管理员可新增最多 10 名员工，分配可见公司，开关看板/导出/知识编辑/队列权限，
    可启停、重置密码、删除。员工只能看到自己被分配的公司与权限内的功能。
 10. 风格实验室：10 套主题 × 5 套按钮风格 × 辉光强度 × 粒子/动画开关，按账号保存在本机。
 11. 数据与设置：全量导出/导入、恢复备份、清空演示数据、重置全部数据、日志审计与日志 CSV 导出。
 
-四、配置模型与智能体接口（GPT / OpenClaw / WorkBuddy / Webhook）
-- 入口：「模型网关」。先在上方选择是否启用外部模型/智能体、是否开启「智能体作大脑」、当前智能体类型；
-  再点对应卡片「设为当前智能体」，填写地址/Key/模型后点「测试连接」，最后点「保存全部接入配置」。
+四、配置大模型与 Agent 智能体接口（当前回复大脑）
+- 入口：导航里两个独立按钮——「大模型」与「Agent智能体」。两个板块顶部都有「当前回复大脑」卡片：
+  显示当前生效的回复大脑（大模型或 Agent 智能体，二选一、互斥生效），可在此切换大脑、开关外部调用、
+  开关「智能体作大脑」、设置失败回退与温度/最大输出/超时。填好配置后点「测试连接」，最后点「保存全部接入配置」。
 - 两种回复顺序：
-  ① 本地优先（智能体作大脑关闭）：FAQ 命中先答，知识库命中先答；本地答不上时才调用所选智能体；
-     智能体仍答不上或失败则转人工。适合先用本地知识库、少花模型费用。
-  ② 智能体作大脑（开启）：所有问答优先走所选智能体，并把命中的知识库片段作为上下文一起发送；
-     智能体失败或判断来源不足时，按设置回退 FAQ/本地知识库，仍答不上转人工。
-- GPT（OpenAI 官方）：Base URL 填 https://api.openai.com/v1；模型可填 gpt-4o-mini（也可选 gpt-4o、
-  gpt-4.1-mini 等）；API Key 在 OpenAI 平台创建。测试连接会发送「请只回复：连接正常」并显示回复。
-- OpenClaw：先启动 OpenClaw 网关并开启 OpenAI 兼容接口。Base URL 默认 http://127.0.0.1:18789/v1；
-  模型名可填 openclaw/default 或按网关配置自填；Token 填网关令牌（未开启鉴权可留空）。
-  本地 file:// 打开时多数浏览器允许访问 127.0.0.1，但网关仍需放行 CORS（Access-Control-Allow-Origin）。
-  若用 https 的 GitHub Pages 在线版，浏览器会拦截 http 本地地址（混合内容）：请给网关套 HTTPS 隧道地址
-  （如 Cloudflare Tunnel / cpolar 的 https 地址）再填入，或下载 HTML 后本地打开使用。
-- WorkBuddy（腾讯智能体平台）：以平台控制台给出的接口信息为准。若控制台提供 OpenAI 兼容接口，
-  把其 Base URL、API Key、模型名填入 OpenAI 兼容区；若只提供 Webhook/回调式调用，
-  把你的智能体服务地址填入下方通用 Webhook，并让服务按本页 JSON 格式返回 reply。
-- 通用智能体 Webhook（兜底全覆盖）：系统 POST JSON：
-  {"question":"客户问题","context":"知识库片段","company":"公司名","lang":"zh","companyId":"...","sources":[...],"history":"..."}
-  你的服务返回 JSON 中有 reply / text / content / output / answer / choices[0].message.content 任一即可，
-  纯文本也会被接受。需要鉴权时在「请求头」填 Authorization: Bearer xxx（JSON 或每行“名称: 值”均可）。
-  服务必须允许浏览器跨域（处理 OPTIONS 预检并返回 Access-Control-Allow-Origin），否则会报 Failed to fetch。
+  ① 本地优先（智能体作大脑关闭）：FAQ 命中先答，知识库命中先答；本地答不上时才调用当前回复大脑；
+     大脑仍答不上或失败则转人工。适合先用本地知识库、少花模型费用。
+  ② 智能体作大脑（开启）：所有问答优先走当前回复大脑，并把命中的知识库片段作为上下文一起发送；
+     大脑失败或判断来源不足时，按设置回退 FAQ/本地知识库，仍答不上转人工。
+- 大模型板块：
+  - GPT（OpenAI 官方，通用对话模型）：Base URL 填 https://api.openai.com/v1；模型可填 gpt-4o-mini
+    （也可选 gpt-4o、gpt-4.1-mini 等）；API Key 在 OpenAI 平台创建。编程类任务请用 Agent 板块的 Codex。
+  - 豆包模型（火山方舟）：Base URL https://ark.cn-beijing.volces.com/api/v3；Key 为方舟 API Key；
+    模型名填推理接入点 ID（如 ep-xxxx）或 doubao 系列模型名（需先在方舟开通模型/接入点）。
+  - DeepSeek/Kimi/通义/GLM/文心/混元/MiniMax：选对应预设后填平台 API Key，模型名按平台文档。
+  - 本地模型（Ollama 等）：服务需开启 OpenAI 兼容接口并放行 CORS（Ollama 设置 OLLAMA_ORIGINS）。
+- Agent智能体板块：
+  - Codex（OpenAI 编程智能体）：与 GPT 共用 OpenAI API。Base URL https://api.openai.com/v1，填 OpenAI API Key，
+    模型名按账号可用模型填（如 gpt-5-codex）。注意 ChatGPT 订阅不等于 API 额度，需在 platform.openai.com
+    开通 API 并充值；404/400 多为账号未开通该模型。
+  - OpenClaw：先启动 OpenClaw 网关并开启 OpenAI 兼容接口。Base URL 默认 http://127.0.0.1:18789/v1；
+    模型名可填 openclaw/default 或按网关配置自填；Token 填网关令牌（未开启鉴权可留空）。
+    本地 file:// 打开时多数浏览器允许访问 127.0.0.1，但网关仍需放行 CORS（Access-Control-Allow-Origin）。
+    若用 https 的 GitHub Pages 在线版，浏览器会拦截 http 本地地址（混合内容）：请给网关套 HTTPS 隧道地址
+    （如 Cloudflare Tunnel / cpolar 的 https 地址）再填入，或下载 HTML 后本地打开使用。
+  - WorkBuddy（腾讯智能体平台）：以平台控制台给出的接口信息为准。若控制台提供 OpenAI 兼容接口，
+    把其 Base URL、API Key、模型名填入 WorkBuddy 卡片；若只提供 Webhook/回调式调用，
+    把你的智能体服务地址填入通用 Webhook 卡片，并让服务按本页 JSON 格式返回 reply。
+  - 豆包智能体（火山方舟）：与大模型区的豆包模型共用同一方舟接口与 Key，可分别配置；
+    Base URL https://ark.cn-beijing.volces.com/api/v3，模型名填接入点 ID（ep-xxxx）或 doubao 系列。
+  - 谷歌 Gemini：Base URL https://generativelanguage.googleapis.com/v1beta/openai/（保留结尾斜杠）；
+    API Key 在 Google AI Studio 创建；模型填 gemini-2.5-flash（或 gemini-2.5-pro）。
+    400 多为 Key 无效或模型名错；403 多为 Key 权限或地区限制。
+  - Hermes Agent：本地/自托管 Agent，按通用 Webhook 协议对接：在 Hermes 卡片填服务 Webhook 地址与请求头（Key），
+    服务返回 {"reply":"..."} 即可，用量单独记为 Hermes Agent。
+  - 通用智能体 Webhook（兜底全覆盖）：系统 POST JSON：
+    {"question":"客户问题","context":"知识库片段","company":"公司名","lang":"zh","companyId":"...","sources":[...],"history":"..."}
+    你的服务返回 JSON 中有 reply / text / content / output / answer / choices[0].message.content 任一即可，
+    纯文本也会被接受。需要鉴权时在「请求头」填 Authorization: Bearer xxx（JSON 或每行“名称: 值”均可）。
+    服务必须允许浏览器跨域（处理 OPTIONS 预检并返回 Access-Control-Allow-Origin），否则会报 Failed to fetch。
 - 常见报错：401/403 多为 Key/Token 错误或未授权；404 多为 Base URL 路径或模型名不对（兼容接口通常填到 /v1）；
-  400 多为模型名不存在或参数不支持；Failed to fetch 多为 CORS、混合内容、服务未启动或地址端口错误；
-  超时可调大对应超时秒数。测试连接与正式问答的调用次数、成功/失败、估算 Token 都会记入「数据看板 → 模型用量」。
+  400 多为模型名不存在或参数不支持；429 多为限流或额度不足；Failed to fetch 多为 CORS、混合内容、
+  服务未启动或地址端口错误；超时可调大对应超时秒数。测试连接与正式问答的调用次数、成功/失败、
+  估算 Token 都会记入「数据看板 → 模型用量」（大模型与各智能体分别统计）。
 - 安全提醒：Key/Token 与 Webhook 请求头保存在本机浏览器；导出数据包默认不包含这些密钥，迁移后需重填。
-  不要在公共电脑保存重要 Key；GPT 等云模型建议单独建 Key 并设置消费上限。
+  不要在公共电脑保存重要 Key；GPT/Codex 等云模型建议单独建 Key 并设置消费上限。
 
 五、故障自救（闪退 / 密码重置 / 数据异常时看这里）
 1. 页面白屏、闪退、卡住：
@@ -111,4 +132,4 @@
 - 想清空演示内容？「数据与设置」→「一键清空演示数据」。
 
 文件信息：单文件 1,913,397 字节，SHA256 5c9f7b00d905920be35a29dc95a7c57ba788540dafd4b41a061bd649834fdc10
-版本：HTML 单文件全功能版 v1.0.2（对应后端 v1.4.1 功能；在 v1.0.1 防闪退/密码修复基础上新增 GPT/OpenClaw/WorkBuddy/Webhook 智能体接入与智能体作大脑模式）
+版本：HTML 单文件全功能版 v1.0.3（对应后端 v1.4.1 功能；v1.0.3 将接入板块拆为「大模型」与「Agent智能体」两个独立板块，新增 Codex/豆包智能体/谷歌 Gemini/Hermes Agent 预设与「当前回复大脑」互斥切换）
