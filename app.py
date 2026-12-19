@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""晓寒AI回复系统 v1.2 —— 主程序。
+"""晓寒AI回复系统 v1.5 —— 主程序（Agent智能体接入：OpenClaw/WorkBuddy/Codex/豆包/Gemini/Hermes/Webhook）。
 启动：python3 app.py [--port 8765] [--host 127.0.0.1]
 管理后台：http://127.0.0.1:8765/
 对外接口：POST /api/chat（详见 docs/接口文档.md）
@@ -20,6 +20,7 @@ from mcp_client import run_configured_tools
 from dict_engine import DictEngine
 import urllib.request as _urlreq
 
+APP_VERSION = "1.5"
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(BASE, "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
@@ -28,6 +29,7 @@ LOG_PATH = os.path.join(DATA_DIR, "logs.jsonl")
 DEFAULT_CONFIG = {
     "providers": copy.deepcopy(PRESETS),
     "fallback_order": ["local", "deepseek", "qwen", "glm", "kimi", "doubao", "ernie", "hunyuan", "minimax", "openai"],
+    "agent": {"brain_mode": False, "current_agent_id": ""},
     "embedding": {"enabled": False, "provider_id": "openai", "model": "text-embedding-3-small"},
     "persona": {
         "name": "晓寒客服",
@@ -66,9 +68,23 @@ def load_config():
             merged.update(cfg)
             # 注册表新增的预置提供方自动补入（保留用户已填的 Key 与修改）
             have = {p["id"] for p in merged.get("providers", [])}
+            preset_by_id = {p["id"]: p for p in PRESETS}
+            for p in merged.get("providers", []):
+                preset = preset_by_id.get(p.get("id"))
+                if preset:
+                    p.setdefault("kind", preset.get("kind", "model"))
+                    p.setdefault("type", preset.get("type", "openai"))
+                    p.setdefault("models", preset.get("models", []))
+                    p.setdefault("key_url", preset.get("key_url", ""))
+                    p.setdefault("need_key", preset.get("need_key", True))
+                    if preset.get("kind") == "agent":
+                        p["kind"] = "agent"
             for preset in PRESETS:
                 if preset["id"] not in have:
                     merged["providers"].append(copy.deepcopy(preset))
+            agent_cfg = merged.get("agent") or {}
+            merged["agent"] = {"brain_mode": bool(agent_cfg.get("brain_mode", False)),
+                               "current_agent_id": agent_cfg.get("current_agent_id", "")}
             return merged
         except Exception:
             pass
@@ -112,11 +128,80 @@ LOCK = threading.Lock()
 def now():
     return time.strftime("%Y-%m-%d %H:%M:%S")
 
+def is_agent_provider(p):
+    return p.get("kind") == "agent" or p.get("type") in ("agent", "agent-webhook")
+
+def agent_providers():
+    return [p for p in CFG["providers"] if is_agent_provider(p)]
+
+def current_agent():
+    aid = (CFG.get("agent") or {}).get("current_agent_id", "")
+    for p in agent_providers():
+        if p["id"] == aid:
+            return p
+    return None
+
+def agent_status():
+    cur = current_agent()
+    brain_mode = bool((CFG.get("agent") or {}).get("brain_mode", False))
+    eff = next((p for p in ordered_providers() if GW.usable(p)), None)
+    return {"brain": "agent" if brain_mode else "model",
+            "effective_brain": ({"kind": "agent" if is_agent_provider(eff) else "model",
+                                 "id": eff["id"], "name": eff.get("name", eff["id"]),
+                                 "model": eff.get("model", "")} if eff else None),
+            "brain_mode": brain_mode,
+            "current_agent_id": cur["id"] if cur else "",
+            "current_agent": ({"id": cur["id"], "name": cur.get("name", cur["id"]),
+                               "model": cur.get("model", ""), "type": cur.get("type", "agent"),
+                               "usable": GW.usable(cur)} if cur else None),
+            "agents": [{"id": p["id"], "name": p.get("name", p["id"]), "model": p.get("model", ""),
+                        "type": p.get("type", "agent"), "enabled": bool(p.get("enabled", True)),
+                        "usable": GW.usable(p), "is_current": bool(cur and p["id"] == cur["id"])}
+                       for p in agent_providers()]}
+
+def brain_label():
+    eff = next((p for p in ordered_providers() if GW.usable(p)), None)
+    if not eff:
+        return "知识库模式（无可用大脑）"
+    kind = "智能体大脑" if is_agent_provider(eff) else "大模型大脑"
+    return f"{kind}：{eff.get('name', eff['id'])}"
+
+def brain_block():
+    cur = current_agent()
+    eff = next((p for p in ordered_providers() if GW.usable(p)), None)
+    return {"agent_id": cur["id"] if cur else "",
+            "agent_name": (cur.get("name", cur["id"]) if cur else (eff.get("name", "") if eff else "")),
+            "brain_mode": bool((CFG.get("agent") or {}).get("brain_mode", False)),
+            "label": brain_label()}
+
+def mp_agents_payload():
+    cur = current_agent()
+    items = []
+    for p in CFG["providers"]:
+        conn = GW.conn_state(p)
+        items.append({"id": p["id"], "name": p.get("name", p["id"]),
+                      "kind": "agent" if is_agent_provider(p) else "model",
+                      "desc": p.get("note", ""), "model": p.get("model", ""),
+                      "configured": GW.usable(p), "connected": conn["connected"],
+                      "latency_ms": conn["latency_ms"], "error": conn["error"]})
+    return {"ok": True, "server_version": APP_VERSION,
+            "current_agent": cur["id"] if cur else "",
+            "current_agent_detail": ({"id": cur["id"], "name": cur.get("name", cur["id"]),
+                                      "model": cur.get("model", "")} if cur else None),
+            "brain_mode": bool((CFG.get("agent") or {}).get("brain_mode", False)),
+            "brain_label": brain_label(), "agents": items}
+
 def ordered_providers():
     by_id = {p["id"]: p for p in CFG["providers"]}
-    out = [by_id[i] for i in CFG.get("fallback_order", []) if i in by_id]
-    out += [p for p in CFG["providers"] if p not in out]
-    return out
+    models = [by_id[i] for i in CFG.get("fallback_order", []) if i in by_id and not is_agent_provider(by_id[i])]
+    models += [p for p in CFG["providers"] if not is_agent_provider(p) and p not in models]
+    agents = agent_providers()
+    cur = current_agent()
+    if cur:
+        agents = [cur] + [p for p in agents if p is not cur]
+    if (CFG.get("agent") or {}).get("brain_mode") and cur and GW.usable(cur):
+        return [cur] + models + [p for p in agents if p is not cur]
+    return models + agents
 
 def embed_fn(text):
     emb = CFG.get("embedding", {})
@@ -216,7 +301,8 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
     cid = resolve_company(company_id, channel)
     kb = COMPANIES.kb(cid)
     folder_ids = kb.scope_folder_ids(folder_id, include_subtree)
-    result = {"reply": "", "sources": [], "model_used": None, "provider": None,
+    result = {"reply": "", "sources": [], "model_used": None, "provider": None, "provider_id": None,
+              "agent": None, "agent_name": "", "source_label": "",
               "faq_hit": False, "handoff": False, "mode": "", "latency_ms": 0, "usage": None, "language": "zh",
               "company_id": cid}
     msg = (message or "").strip()
@@ -225,7 +311,7 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
     if not msg:
         result["reply"] = CFG["welcome_en"] if lang == "en" else CFG["welcome"]
         result["mode"] = "welcome"
-        return result
+        return _stamp_source(result)
 
     if any(k in msg for k in ["转人工", "人工客服", "真人客服", "找人工", "人工服务"]):
         result["reply"] = "Sure, transferring you to a human agent now." if lang == "en" else "好的，正在为您转接人工客服，请稍等。"
@@ -310,7 +396,9 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
             {"role": "system", "content": sys_prompt},
             {"role": "user", "content": user_prompt},
         ], temperature=CFG.get("temperature", 0.3),
-            context={"raw_message": msg, "session_id": session_id, "kb_hits": context})
+            context={"raw_message": msg, "session_id": session_id, "kb_hits": context,
+                     "company_id": cid, "company": _mp_company_names().get(cid, cid),
+                     "lang": lang})
         if text:
             if sensitive_hit(text):
                 text = "已为您转人工客服，请稍等。"
@@ -318,8 +406,15 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
             result["reply"] = text
             result["model_used"] = provider.get("model")
             result["provider"] = provider.get("name")
+            result["provider_id"] = provider.get("id")
+            if is_agent_provider(provider):
+                result["agent"] = provider.get("id")
+                result["agent_name"] = provider.get("name", "")
             result["usage"] = usage
-            result["mode"] = "model+kb" if context else "model"
+            if is_agent_provider(provider):
+                result["mode"] = "agent+kb" if context else "agent"
+            else:
+                result["mode"] = "model+kb" if context else "model"
             result["sources"] = context
             if not context:
                 result["handoff"] = True
@@ -751,7 +846,21 @@ def get_connector(cid):
         return WebhookConnector(ccfg, lambda m, s, c: reply(m, s, c, company_id=bound_company))
     return None
 
+def source_label_of(mode, provider_name="", provider_id=""):
+    if mode in ("agent", "agent+kb"):
+        return "智能体 · " + (provider_name or provider_id or "")
+    if mode in ("model", "model+kb"):
+        return "大模型 · " + (provider_name or provider_id or "")
+    return {"faq": "FAQ", "dict": "晓寒词典", "kb-only": "知识库", "welcome": "欢迎语",
+            "handoff": "转人工", "sensitive": "转人工（敏感词）", "user-request": "转人工",
+            "low-confidence": "转人工"}.get(mode, mode or "")
+
+def _stamp_source(result):
+    result["source_label"] = source_label_of(result.get("mode", ""), result.get("provider") or "", result.get("provider_id") or "")
+    return result
+
 def _finish(result, msg, session_id, channel, t0, company_id="default"):
+    _stamp_source(result)
     result["latency_ms"] = int((time.time() - t0) * 1000)
     emit_event("new_message", {"session": session_id, "channel": channel, "question": msg, "company_id": company_id})
     if result["handoff"]:
@@ -761,7 +870,9 @@ def _finish(result, msg, session_id, channel, t0, company_id="default"):
                               "provider": result["provider"], "handoff": result["handoff"], "company_id": company_id})
     log_chat({"time": now(), "session": session_id, "channel": channel, "q": msg,
               "a": result["reply"][:500], "mode": result["mode"],
-              "provider": result["provider"], "model": result["model_used"],
+              "provider": result["provider"], "provider_id": result.get("provider_id"),
+              "agent": result.get("agent"), "agent_name": result.get("agent_name", ""),
+              "source_label": result.get("source_label", ""), "model": result["model_used"],
               "handoff": result["handoff"], "latency_ms": result["latency_ms"], "company_id": company_id})
 
 # ---------------- 种子数据 ----------------
@@ -857,13 +968,22 @@ def _mp_session_messages(session, handoff=None):
             try: l = json.loads(ln)
             except Exception: continue
             if l.get("session") != session: continue
-            if l.get("q"): msgs.append({"role":"customer","text":l["q"],"time":l.get("time","")})
-            if l.get("a"): msgs.append({"role":"ai","text":l["a"],"time":l.get("time",""),"mode":l.get("mode","")})
+            if l.get("q"): msgs.append({"role":"customer","text":l["q"],"time":l.get("time",""),
+                                        "source_label":"客户","agent":None,"agent_name":""})
+            if l.get("a"):
+                pid = l.get("provider_id") or next((p["id"] for p in CFG["providers"] if p.get("name")==l.get("provider")), None)
+                is_ag = bool(l.get("agent")) or (pid and any(p["id"]==pid and is_agent_provider(p) for p in CFG["providers"]))
+                msgs.append({"role":"ai","text":l["a"],"time":l.get("time",""),"mode":l.get("mode",""),
+                             "source_label": l.get("source_label") or source_label_of(l.get("mode",""), l.get("provider") or "", pid or ""),
+                             "agent": (pid if is_ag else None),
+                             "agent_name": (l.get("agent_name") or (l.get("provider") or "") if is_ag else "")})
     if handoff:
         for r in handoff.get("replies", []):
-            msgs.append({"role":"staff","text":r.get("text",""),"time":r.get("time",""),"by":r.get("by","")})
+            msgs.append({"role":"staff","text":r.get("text",""),"time":r.get("time",""),"by":r.get("by",""),
+                         "source_label":"人工客服","agent":None,"agent_name":""})
         if handoff.get("manual_reply") and not handoff.get("replies"):
-            msgs.append({"role":"staff","text":handoff["manual_reply"],"time":handoff.get("handled_at",""),"by":handoff.get("assignee","")})
+            msgs.append({"role":"staff","text":handoff["manual_reply"],"time":handoff.get("handled_at",""),"by":handoff.get("assignee",""),
+                         "source_label":"人工客服","agent":None,"agent_name":""})
     msgs.sort(key=lambda m: m.get("time",""))
     return msgs[-50:]
 
@@ -900,7 +1020,8 @@ def _mp_home(user):
     if allowed is not None:
         comps = [c for c in comps if c["id"] in allowed]
     mine = [i for i in load_handoffs() if i.get("status")=="pending" and (allowed is None or i.get("company_id","default") in allowed)]
-    return {"today_chats": st["today_chats"], "auto_rate": st["auto_rate"],
+    return {"brain": brain_block(),
+            "today_chats": st["today_chats"], "auto_rate": st["auto_rate"],
             "handoffs_today": st["handoffs_today"], "pending": len(mine),
             "my_pending": sum(1 for i in mine if i.get("assignee")==user["username"]),
             "unclaimed": sum(1 for i in mine if not i.get("assignee")),
@@ -974,8 +1095,9 @@ class Handler(BaseHTTPRequestHandler):
             html = open(os.path.join(BASE, "admin.html"), encoding="utf-8").read()
             return self._send(200, html, "text/html; charset=utf-8")
         if path == "/api/health":
-            return self._send(200, {"ok": True, "time": now(), "kb": KB.status(),
-                                    "providers": [{"id": p["id"], "name": p["name"], "usable": GW.usable(p)} for p in CFG["providers"]]})
+            return self._send(200, {"ok": True, "version": APP_VERSION, "time": now(), "kb": KB.status(),
+                                    "agent": agent_status(),
+                                    "providers": [{"id": p["id"], "name": p["name"], "kind": p.get("kind", "model"), "usable": GW.usable(p)} for p in CFG["providers"]]})
 
         # ---- 小程序 GET ----
         if path.startswith("/api/mp/"):
@@ -1030,6 +1152,11 @@ class Handler(BaseHTTPRequestHandler):
                         "companies": d["companies"], "platforms": d["platforms"], "funnel": d["funnel"],
                         "employees": d["employees"], "generated_at": d["generated_at"]}
                 return self._send(200, {"ok": True, **slim})
+            if path == "/api/mp/agent":
+                return self._send(200, {"ok": True, "version": APP_VERSION,
+                                        "can_switch": mu.get("role") == "admin", **agent_status()})
+            if path == "/api/mp/agents":
+                return self._send(200, mp_agents_payload())
             if path == "/api/mp/users":
                 if mu.get("role") != "admin":
                     return self._send(403, {"ok": False, "error": "仅管理员可查看员工管理"})
@@ -1251,6 +1378,7 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/admin/agent":
             return self._send(200, {"api_keys": public_config().get("api_keys", []),
                                     "events": CFG.get("events", {}), "mcp_tools": CFG.get("mcp_tools", []),
+                                    "agent": agent_status(),
                                     "mcp_tool_defs": MCP_TOOL_DEFS})
         if path == "/api/welcome":
             return self._send(200, {"welcome": CFG["welcome"]})
@@ -1399,6 +1527,8 @@ class Handler(BaseHTTPRequestHandler):
                         k["key"] = old_keys[k["id"]].get("key", "")
                 if "dict" not in incoming:
                     incoming["dict"] = CFG.get("dict", {"enabled": True, "lookup_reply": True, "term_align": True})
+                if "agent" not in incoming:
+                    incoming["agent"] = CFG.get("agent", {"brain_mode": False, "current_agent_id": ""})
                 CFG = incoming
                 save_config(CFG)
             return self._send(200, {"ok": True})
@@ -1408,6 +1538,8 @@ class Handler(BaseHTTPRequestHandler):
             p = {"id": body.get("id", "tmp"), "base_url": body.get("base_url") or saved.get("base_url", ""),
                  "api_key": body.get("api_key", ""), "model": body.get("model") or saved.get("model", ""),
                  "type": body.get("type") or saved.get("type", "openai"),
+                 "kind": body.get("kind") or saved.get("kind", "model"),
+                 "headers": body.get("headers") or saved.get("headers", {}),
                  "need_key": saved.get("need_key", True)}
             if (p["api_key"] or "").startswith("••••") or not p["api_key"]:
                 p["api_key"] = saved.get("api_key", "")
@@ -1605,8 +1737,16 @@ class Handler(BaseHTTPRequestHandler):
                     CFG["events"] = body["events"]
                 if "mcp_tools" in body:
                     CFG["mcp_tools"] = body["mcp_tools"]
+                if "agent" in body:
+                    ag = body.get("agent") or {}
+                    aid = ag.get("current_agent_id", "")
+                    if aid and aid not in {p["id"] for p in agent_providers()}:
+                        return self._send(400, {"ok": False, "error": "该 id 不是 Agent 智能体提供方"})
+                    CFG["agent"] = {"brain_mode": bool(ag.get("brain_mode", False)), "current_agent_id": aid}
+                    if user:
+                        audit(user["username"], "agent.settings", f"current={aid} brain={CFG['agent']['brain_mode']}")
                 save_config(CFG)
-            return self._send(200, {"ok": True})
+            return self._send(200, {"ok": True, "agent": agent_status()})
 
         # ---- 小程序 POST ----
         if path == "/api/mp/login":
@@ -1646,6 +1786,60 @@ class Handler(BaseHTTPRequestHandler):
                 u["salt"], u["pw_hash"] = hash_pw(body["new_password"]); u["must_change"] = False
                 save_users(users); audit(u["username"], "mp.password.change")
                 return self._send(200, {"ok": True})
+            if path == "/api/mp/agent":
+                if mu.get("role") != "admin":
+                    return self._send(403, {"ok": False, "error": "仅管理员可切换智能体"})
+                action = body.get("action", "")
+                with LOCK:
+                    ag = dict(CFG.get("agent") or {"brain_mode": False, "current_agent_id": ""})
+                    if action == "set_current":
+                        aid = body.get("id", "")
+                        if aid and aid not in {p["id"] for p in agent_providers()}:
+                            return self._send(400, {"ok": False, "error": "该 id 不是 Agent 智能体提供方"})
+                        ag["current_agent_id"] = aid
+                    elif action == "set_brain":
+                        ag["brain_mode"] = bool(body.get("brain_mode", False))
+                    else:
+                        return self._send(400, {"ok": False, "error": "未知 action（set_current / set_brain）"})
+                    CFG["agent"] = ag
+                    save_config(CFG)
+                audit(mu["username"], "mp.agent." + action, str(body.get("id", ag.get("brain_mode"))))
+                return self._send(200, {"ok": True, "can_switch": True, **agent_status()})
+            if path == "/api/mp/agents/select":
+                if mu.get("role") != "admin":
+                    return self._send(403, {"ok": False, "error": "仅管理员可切换智能体"})
+                aid = body.get("agent_id", "")
+                if aid and aid not in {p["id"] for p in agent_providers()}:
+                    return self._send(400, {"ok": False, "error": "该 id 不是 Agent 智能体提供方"})
+                with LOCK:
+                    ag = dict(CFG.get("agent") or {"brain_mode": False, "current_agent_id": ""})
+                    ag["current_agent_id"] = aid
+                    for p in CFG["providers"]:
+                        if p["id"] == aid:
+                            p["enabled"] = True
+                    CFG["agent"] = ag
+                    save_config(CFG)
+                audit(mu["username"], "mp.agents.select", aid)
+                return self._send(200, {"ok": True, "current_agent": aid, "brain_label": brain_label()})
+            if path == "/api/mp/agents/brain":
+                if mu.get("role") != "admin":
+                    return self._send(403, {"ok": False, "error": "仅管理员可切换回复大脑"})
+                with LOCK:
+                    ag = dict(CFG.get("agent") or {"brain_mode": False, "current_agent_id": ""})
+                    ag["brain_mode"] = bool(body.get("enabled", False))
+                    CFG["agent"] = ag
+                    save_config(CFG)
+                audit(mu["username"], "mp.agents.brain", str(ag["brain_mode"]))
+                return self._send(200, {"ok": True, "brain_mode": ag["brain_mode"], "brain_label": brain_label()})
+            if path == "/api/mp/agents/test":
+                aid = body.get("agent_id", "")
+                p = next((x for x in CFG["providers"] if x["id"] == aid), None)
+                if not p:
+                    return self._send(404, {"ok": False, "error": "未找到该提供方"})
+                r = GW.health(p)
+                GW.record_test(p, bool(r.get("ok")), r.get("latency_ms", 0), r.get("error", ""))
+                return self._send(200, {"ok": True, "connected": bool(r.get("ok")),
+                                        "latency_ms": r.get("latency_ms", 0), "error": r.get("error", "")})
             if path == "/api/mp/suggest":
                 qtext = (body.get("question") or body.get("message") or "").strip()
                 if not qtext: return self._send(400, {"ok": False, "error": "问题为空"})
@@ -1653,7 +1847,11 @@ class Handler(BaseHTTPRequestHandler):
                 if cid_req and not user_can_company(mu, COMPANIES.resolve(cid_req)):
                     return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
                 r = reply(qtext, body.get("session_id","mp-suggest"), "mp", company_id=cid_req, record=False)
+                _stamp_source(r)
                 return self._send(200, {"ok": True, "suggestion": r["reply"], "mode": r["mode"],
+                                        "source_label": r.get("source_label", ""),
+                                        "agent": r.get("agent"), "agent_name": r.get("agent_name", ""),
+                                        "provider": r.get("provider"), "provider_id": r.get("provider_id"),
                                         "handoff": r["handoff"], "sources": r["sources"][:3],
                                         "company_id": r["company_id"]})
             if path in ("/api/mp/handoffs/claim", "/api/mp/handoffs/reply", "/api/mp/handoffs/close"):
@@ -1840,7 +2038,7 @@ def make_faq_template_xlsx():
     return buf.getvalue()
 
 def openapi_spec():
-    return {"openapi": "3.0.3", "info": {"title": "晓寒AI回复系统 API", "version": "1.2.0",
+    return {"openapi": "3.0.3", "info": {"title": "晓寒AI回复系统 API", "version": "1.5.0",
             "description": "AI 自动回复引擎：知识库检索 + 多模型网关 + 晓寒词典中英切换 + 转人工。鉴权：请求头 X-API-Key（后台生成）。"},
         "servers": [{"url": "http://127.0.0.1:8765"}],
         "components": {"securitySchemes": {"ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"}}},
@@ -1876,6 +2074,14 @@ def openapi_spec():
             "/mcp": {"post": {"summary": "MCP JSON-RPC 入口（tools/list, tools/call 等）", "security": [{"ApiKeyAuth": []}],
                 "responses": {"200": {"description": "JSON-RPC 响应"}}}},
             "/api/admin/stats": {"get": {"summary": "仪表盘统计", "responses": {"200": {"description": "统计"}}}},
+            "/api/mp/agent": {"get": {"summary": "Agent智能体状态（当前智能体/可用列表/作大脑开关）", "responses": {"200": {"description": "智能体状态"}}},
+                "post": {"summary": "切换当前智能体/作大脑开关（仅管理员）", "responses": {"200": {"description": "更新后的状态"}}}},
+            "/api/mp/agents": {"get": {"summary": "小程序智能体契约：当前智能体/大脑标签/智能体与大模型列表（含连接状态）", "responses": {"200": {"description": "agents 列表"}}}},
+            "/api/mp/agents/select": {"post": {"summary": "小程序选择当前智能体（仅管理员）", "responses": {"200": {"description": "current_agent/brain_label"}}}},
+            "/api/mp/agents/brain": {"post": {"summary": "小程序切换回复大脑（仅管理员）", "responses": {"200": {"description": "brain_mode/brain_label"}}}},
+            "/api/mp/agents/test": {"post": {"summary": "小程序测试智能体/模型连接", "responses": {"200": {"description": "connected/latency_ms/error"}}}},
+            "/api/admin/agent": {"get": {"summary": "智能体接入状态与 API Key", "responses": {"200": {"description": "状态"}}},
+                "post": {"summary": "保存智能体设置（current_agent_id/brain_mode）", "responses": {"200": {"description": "结果"}}}},
         }}
 
 DOCS_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>晓寒AI回复系统 API 文档</title>
@@ -1901,8 +2107,13 @@ def main():
     server = ThreadingHTTPServer((args.host, args.port), Handler)
     print(f"晓寒AI回复系统已启动：http://{args.host}:{args.port}/  （Ctrl+C 停止）")
     print(f"知识库：{len(KB.documents)} 篇文档 / {len(KB.chunks)} 个片段 / {len(KB.faqs)} 条FAQ")
-    usable = [p["name"] for p in CFG["providers"] if GW.usable(p)]
+    usable = [p["name"] for p in CFG["providers"] if GW.usable(p) and not is_agent_provider(p)]
+    usable_agents = [p["name"] for p in agent_providers() if GW.usable(p)]
+    print(f"晓寒AI回复系统 v{APP_VERSION}")
     print("可用模型：" + ("、".join(usable) if usable else "无（知识库模式运行，填 Key 或启动本地模型后自动启用）"))
+    _cur = current_agent()
+    print("可用智能体：" + ("、".join(usable_agents) if usable_agents else "无（在后台 Agent智能体 板块启用并测连接）")
+          + (f"；当前智能体：{_cur['name']}；作大脑：{'开' if CFG.get('agent',{}).get('brain_mode') else '关'}" if _cur else ""))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

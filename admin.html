@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>晓寒AI回复系统 · AI 指挥舱</title>
+<title>晓寒AI回复系统 v1.5 · AI 指挥舱</title>
 <style>
 /* ===== 10 套主题（移植自预览版风格实验室；变量映射到正式版） ===== */
 body[data-t="deep"]{--bg:#070b1a;--bg2:#0b1226;--card:rgba(16,24,52,.72);--card-solid:#0d1430;--text:#e8f2ff;--muted:#8ea3c8;--border:rgba(94,234,255,.16);--border2:rgba(167,139,250,.22);--input:#0a1128;--cyan:#22d3ee;--violet:#a78bfa;--pink:#f472b6;--green:#34d399;--amber:#fbbf24;--red:#fb7185;--on-accent:#fff;--shadow:rgba(0,0,0,.18);--topbg:linear-gradient(90deg,rgba(10,16,38,.94),rgba(24,16,56,.92))}
@@ -166,7 +166,8 @@ body[data-b="gold"] aside button,body[data-b="gold"] .db-tab,body[data-b="gold"]
 <button data-tab="queue">待人工队列 <span id="qcount" class="pill"></span></button>
 <button data-tab="kb">知识库</button>
 <button data-tab="dict">词典与术语</button>
-<button data-tab="models" data-admin="1">模型网关</button>
+<button data-tab="models" data-admin="1">大模型</button>
+<button data-tab="agents" data-admin="1">Agent智能体</button>
 <button data-tab="connectors" data-admin="1">平台连接</button>
 <button data-tab="agent" data-admin="1">智能体接入</button>
 <button data-tab="users" data-admin="1">员工管理</button>
@@ -785,16 +786,34 @@ window.__dbReload=load;
 <p class="tip">术语表优先级最高：回复生成与查词都以此处译法为准。自动生成会扫描知识库文本，把词典中有英译的中文词补进来（管理员可再删改）。</p></div></section>
 
 <section id="tab-models" class="hidden">
-<div class="card"><h2>模型网关 · 提供方节点</h2><div id="providers"></div>
-<button class="btn alt" id="addprovider">+ 新增自定义提供方</button>
+<div class="card"><h2>当前回复大脑（二选一）</h2><div class="brainbar"></div>
+<p class="tip">回复大脑在大模型与智能体之间二选一：选大模型时按下方主备链生成；选智能体时优先走「Agent智能体」页的当前智能体，失败自动回退大模型链。FAQ 精确命中与词典查词始终直答。</p></div>
+<div class="card"><h2>大模型 · 提供方节点</h2><div id="providers-models"></div>
+<button class="btn alt" id="addprovider">+ 新增自定义大模型</button>
 <label>主备切换链（逗号分隔 id，靠前优先）</label><input id="order">
-<button class="btn" id="savemodels">保存网关设置</button>
-<p class="tip">全部走 OpenAI 兼容协议；填 Key 即用。智能体提供方（OpenClaw/通用 Agent Webhook）也在此配置。Key 只存本机。</p></div>
+<button class="btn" id="savemodels">保存大模型设置</button>
+<p class="tip">全部走 OpenAI 兼容协议；填 Key 即用。Key 只存本机 data/config.json（权限 600），接口只返掩码。智能体在左侧「Agent智能体」按钮里单独配置。</p></div>
 <div class="card"><h2>向量检索（可选）</h2>
 <label><input type="checkbox" id="emb_on" style="width:auto"> 启用 embedding 向量检索</label>
 <div class="row"><div><label>提供方 id</label><input id="emb_pid"></div><div><label>embedding 模型</label><input id="emb_model"></div></div>
 <button class="btn" id="saveemb">保存向量设置</button></div>
-<div class="card"><h2>用量统计</h2><div id="usage">加载中…</div></div></section>
+<div class="card"><h2>用量统计（大模型+智能体）</h2><div id="usage">加载中…</div></div></section>
+
+<section id="tab-agents" class="hidden">
+<div class="card"><h2>当前回复大脑（二选一）</h2><div class="brainbar"></div>
+<label>当前智能体（选智能体作大脑时生效）</label><select id="agent_current"></select>
+<button class="btn" id="saveagentbrain">保存智能体设置</button>
+<p class="tip">选「智能体」作大脑时，生成环节优先走当前智能体（带知识库上下文），失败自动回退「大模型」页的主备链；选「大模型」时智能体仅在全部大模型失败时兜底。</p></div>
+<div class="card"><h2>Agent智能体 · 智能体节点</h2><div id="providers-agents"></div>
+<p class="tip">可接入：OpenClaw（本地网关）/ WorkBuddy（腾讯）/ Codex（OpenAI）/ 豆包 Agent（火山方舟）/ 谷歌 Gemini / Hermes Agent / 通用 Agent Webhook。每张卡可测连接、启用、设为当前智能体。大模型在左侧「大模型」按钮里单独配置。</p></div><div class="card"><h2>Agent智能体 · 接入指南</h2>
+<p class="tip"><b>OpenClaw</b>：先启动 OpenClaw 网关并开启 OpenAI 兼容接口，地址默认 http://127.0.0.1:18789/v1；网关开了鉴权才填 Token（API Key 处），没开留空。<br>
+<b>WorkBuddy</b>：按腾讯 WorkBuddy 平台控制台给出的兼容接口地址、Key、模型名填写；若平台给的不是兼容接口，改用通用 Agent Webhook。<br>
+<b>Codex</b>：填 OpenAI API Key（platform.openai.com 生成，ChatGPT 订阅不等于 API 额度），模型预填 gpt-5-codex，可按账号可用模型改。<br>
+<b>豆包 Agent</b>：火山方舟控制台开通模型并创建推理接入点，模型名填接入点 ID（ep-开头），Key 填方舟 API Key。<br>
+<b>谷歌 Gemini</b>：AI Studio（aistudio.google.com/apikey）生成 Key，模型 gemini-2.5-flash 可改；国内直连可能受限。<br>
+<b>Hermes Agent / 通用 Agent Webhook</b>：系统 POST {question, context, company, lang, message, session_id, messages, kb_context} 到你的端点，期望返回 {reply}（也认 text/content/output/answer/choices 或纯文本）；端点要鉴权时把令牌填 API Key（Bearer 发送）。<br>
+<b>常见报错</b>：401/403=Key 或 Token 不对、没开通模型；404=地址或模型名不对（豆包多为接入点 ID 没填对）；连接拒绝=本地网关/Ollama 没启动；超时=网络不通或智能体处理太慢，可稍后重试；返回为空=Webhook 端点没按 {reply} 格式返回。</p></div>
+</section>
 
 <section id="tab-connectors" class="hidden">
 <div class="card"><h2>微信客服（官方 API）</h2>
@@ -992,7 +1011,7 @@ $("presence").onchange=async()=>{await api("/api/admin/presence",{status:$("pres
 document.querySelectorAll("#menu button").forEach(b=>b.onclick=(e)=>{
   if(b.id==="menuStyle"){e.stopPropagation();markThemeSeen();const p=$("stylePanel");p.classList.remove("hidden");$("styleBtn").setAttribute("aria-expanded","true");return;}
   document.querySelectorAll("#menu button").forEach(x=>x.classList.remove("on"));b.classList.add("on");
-  ["dash","chat","semi","queue","kb","dict","models","connectors","agent","users","settings","logs"].forEach(t=>$("tab-"+t).classList.toggle("hidden",t!==b.dataset.tab));
+  ["dash","chat","semi","queue","kb","dict","models","agents","connectors","agent","users","settings","logs"].forEach(t=>$("tab-"+t).classList.toggle("hidden",t!==b.dataset.tab));
   const t=b.dataset.tab;
   if(t==="dash")loadDash(); if(t==="queue")loadQueue(); if(t==="kb"){loadCompanies().then(()=>loadFolders(CUR_FOLDER)).then(loadKB);} if(t==="dict")loadDict(); if(t==="models")loadUsage();
   if(t==="logs"){loadLogs();loadAudit();} if(t==="users")loadUsers(); if(t==="agent")loadAgent(); if(t==="connectors")loadConn();
@@ -1161,27 +1180,63 @@ async function dictTest(){const q=$("dict_q").value.trim();if(!q)return;const r=
   $("dict_out").innerHTML=r.found?('<div class="card" style="margin:0"><div class="msg ai">'+(r.formatted||"").replace(/\n/g,"<br>")+"</div></div>"):'<p class="tip">词典未收录该词。</p>';}
 $("dict_test").onclick=dictTest;$("dict_q").addEventListener("keydown",e=>{if(e.key==="Enter")dictTest();});
 async function loadConfig(){CFG=await api("/api/admin/config");renderProviders();renderSettings();}
-function renderProviders(){
-  $("providers").innerHTML=CFG.providers.map((p,i)=>`
-  <div class="node"><b>${p.name}</b> <span class="badge">${p.id}</span> <span class="badge">${p.type||"openai"}</span> <span id="st-${p.id}"></span>
+function isAgentP(p){return p.kind==="agent"||p.type==="agent"||p.type==="agent-webhook";}
+function providerCard(p,i){
+  const cur=(CFG.agent&&CFG.agent.current_agent_id===p.id);
+  return `
+  <div class="node"><b>${p.name}</b> <span class="badge">${p.id}</span> <span class="badge">${isAgentP(p)?"智能体":"大模型"}</span> <span class="badge">${p.type||"openai"}</span>${cur?' <span class="badge ok">当前智能体</span>':""} <span id="st-${p.id}"></span>
    ${p.key_url?`<a href="${p.key_url}" target="_blank" style="color:var(--cyan);font-size:12px">申请 Key ↗</a>`:""}
    <div class="tip">${p.note||""}</div>
-   <label>接口地址 base_url</label><input id="b-${i}" value="${p.base_url}">
-   <div class="row"><div><label>模型（可下拉选或手填）</label><input id="m-${i}" list="ml-${i}" value="${p.model}"><datalist id="ml-${i}">${(p.models||[]).map(m=>`<option value="${m}">`).join("")}</datalist></div>
+   <label>接口地址 base_url</label><input id="b-${i}" value="${p.base_url||""}">
+   <div class="row"><div><label>模型（可下拉选或手填）</label><input id="m-${i}" list="ml-${i}" value="${p.model||""}"><datalist id="ml-${i}">${(p.models||[]).map(m=>`<option value="${m}">`).join("")}</datalist></div>
    <div><label>API Key ${p.api_key_set?"（已保存，留空不改）":""}</label><input id="k-${i}" type="password" placeholder="${p.api_key||"填入 Key"}"></div></div>
    <label><input type="checkbox" id="e-${i}" ${p.enabled?"checked":""} style="width:auto"> 启用</label>
    <button class="btn alt small" onclick="testProvider(${i})">测连接</button>
-   <button class="btn danger small" onclick="delProvider(${i})">删除</button></div>`).join("");
+   ${isAgentP(p)?`<button class="btn alt small" onclick="setCurrentAgent(${i})">设为当前智能体</button>`:""}
+   <button class="btn danger small" onclick="delProvider(${i})">删除</button></div>`;}
+function renderProviders(){
+  const idx=CFG.providers.map((p,i)=>i);
+  $("providers-agents").innerHTML=idx.filter(i=>isAgentP(CFG.providers[i])).map(i=>providerCard(CFG.providers[i],i)).join("")||'<p class="tip">暂无智能体节点</p>';
+  $("providers-models").innerHTML=idx.filter(i=>!isAgentP(CFG.providers[i])).map(i=>providerCard(CFG.providers[i],i)).join("");
+  const ag=CFG.agent||{brain_mode:false,current_agent_id:""};
+  $("agent_current").innerHTML='<option value="">（未设置）</option>'+CFG.providers.filter(isAgentP).map(p=>`<option value="${p.id}" ${p.id===ag.current_agent_id?"selected":""}>${p.name}</option>`).join("");
+  renderBrainBars();
   $("order").value=(CFG.fallback_order||[]).join(",");
   $("emb_on").checked=!!CFG.embedding.enabled;$("emb_pid").value=CFG.embedding.provider_id;$("emb_model").value=CFG.embedding.model;
 }
+function usableP(p){if(!p.enabled)return false;if(p.type==="agent-webhook")return !!(p.base_url||"").trim();if(!(p.base_url||"").trim())return false;if(!p.need_key)return true;const b=p.base_url||"";if(b.includes("localhost")||b.includes("127.0.0.1"))return true;return !!p.api_key_set;}
+function effectiveBrain(){const ag=CFG.agent||{};const cur=CFG.providers.find(p=>p.id===ag.current_agent_id);
+  if(ag.brain_mode&&cur&&usableP(cur))return{kind:"agent",name:cur.name};
+  const byId={};CFG.providers.forEach(p=>byId[p.id]=p);
+  const chain=(CFG.fallback_order||[]).map(id=>byId[id]).filter(p=>p&&!isAgentP(p)).concat(CFG.providers.filter(p=>!isAgentP(p)));
+  const m=chain.find(usableP);if(m)return{kind:"model",name:m.name};
+  if(cur&&usableP(cur))return{kind:"agent",name:cur.name};
+  const anyA=CFG.providers.filter(isAgentP).find(usableP);if(anyA)return{kind:"agent",name:anyA.name};
+  return null;}
+function renderBrainBars(){const ag=CFG.agent||{};const eff=effectiveBrain();const brain=ag.brain_mode?"agent":"model";
+  const html='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0">'
+   +'<span class="badge '+(eff?"ok":"warn")+'">当前生效：'+(eff?(eff.kind==="agent"?"智能体 · ":"大模型 · ")+eff.name:"无可用大脑（知识库模式）")+'</span>'
+   +'<button class="btn '+(brain==="model"?"":"alt")+' small" onclick="setBrain(\'model\')">大模型作大脑</button>'
+   +'<button class="btn '+(brain==="agent"?"":"alt")+' small" onclick="setBrain(\'agent\')">智能体作大脑</button></div>';
+  document.querySelectorAll(".brainbar").forEach(el=>el.innerHTML=html);}
+async function setBrain(mode){collectProviders();await api("/api/admin/config",CFG);
+  const aid=$("agent_current").value||(CFG.agent&&CFG.agent.current_agent_id)||"";
+  if(mode==="agent"&&!aid){alert("先在「Agent智能体」页选一个当前智能体，再选智能体作大脑");return;}
+  const r=await api("/api/admin/agent",{agent:{current_agent_id:aid,brain_mode:mode==="agent"}});
+  if(r.ok){CFG.agent=r.agent;alert(mode==="agent"?"已切换：智能体作大脑":"已切换：大模型作大脑");loadConfig();loadDash();}else alert(r.error||"切换失败");}
+async function setCurrentAgent(i){collectProviders();const p=CFG.providers[i];p.enabled=true;
+  const r=await api("/api/admin/agent",{agent:{current_agent_id:p.id,brain_mode:!!(CFG.agent&&CFG.agent.brain_mode)}});
+  if(r.ok){CFG.agent=r.agent;alert("已设为当前智能体："+p.name);loadConfig();}else alert(r.error||"设置失败");}
+$("saveagentbrain").onclick=async()=>{collectProviders();await api("/api/admin/config",CFG);
+  const r=await api("/api/admin/agent",{agent:{current_agent_id:$("agent_current").value,brain_mode:!!(CFG.agent&&CFG.agent.brain_mode)}});
+  if(r.ok){CFG.agent=r.agent;alert("智能体设置已保存");loadConfig();loadDash();}else alert(r.error||"保存失败");};
 async function testProvider(i){const p=CFG.providers[i];$("st-"+p.id).textContent="测试中…";
   const r=await api("/api/admin/provider/test",{id:p.id,base_url:$("b-"+i).value,model:$("m-"+i).value,api_key:$("k-"+i).value||p.api_key,type:p.type});
   $("st-"+p.id).innerHTML=r.ok?'<span class="badge ok">正常 '+r.latency_ms+'ms</span>':'<span class="badge err">失败：'+(r.error||"")+"</span>";}
-function collectProviders(){CFG.providers.forEach((p,i)=>{p.base_url=$("b-"+i).value;p.model=$("m-"+i).value;const k=$("k-"+i).value;if(k)p.api_key=k;p.enabled=$("e-"+i).checked;});CFG.fallback_order=$("order").value.split(",").map(s=>s.trim()).filter(Boolean);}
+function collectProviders(){CFG.providers.forEach((p,i)=>{p.base_url=$("b-"+i).value;p.model=$("m-"+i).value;const k=$("k-"+i).value;if(k)p.api_key=k;p.enabled=$("e-"+i).checked;});CFG.fallback_order=$("order").value.split(",").map(s=>s.trim()).filter(Boolean);CFG.agent={current_agent_id:$("agent_current").value,brain_mode:!!(CFG.agent&&CFG.agent.brain_mode)};}
 function delProvider(i){collectProviders();CFG.providers.splice(i,1);renderProviders();}
 $("addprovider").onclick=()=>{collectProviders();const id="custom"+Date.now();
-  CFG.providers.push({id,name:"自定义提供方",base_url:"https://",model:"",models:[],type:"openai",need_key:true,key_url:"",note:"",api_key:"",enabled:true});renderProviders();};
+  CFG.providers.push({id,kind:"model",name:"自定义提供方",base_url:"https://",model:"",models:[],type:"openai",need_key:true,key_url:"",note:"",api_key:"",enabled:true});renderProviders();};
 $("savemodels").onclick=async()=>{collectProviders();await api("/api/admin/config",CFG);alert("已保存");loadConfig();loadDash();};
 $("saveemb").onclick=async()=>{CFG.embedding={enabled:$("emb_on").checked,provider_id:$("emb_pid").value,model:$("emb_model").value};await api("/api/admin/config",CFG);alert("已保存");};
 async function loadUsage(){const u=await api("/api/admin/usage");
