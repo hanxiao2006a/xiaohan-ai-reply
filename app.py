@@ -210,7 +210,7 @@ def expand_query(msg, lang, company_id=""):
     return out
 
 # ---------------- 回复引擎 ----------------
-def reply(message, session_id="default", channel="web", company_id=None, folder_id=None, include_subtree=True):
+def reply(message, session_id="default", channel="web", company_id=None, folder_id=None, include_subtree=True, record=True):
     """company_id：公司上下文（None 时按连接器绑定/默认公司解析）；folder_id：检索范围（None=全公司，''=未分类，id=该文件夹）。"""
     t0 = time.time()
     cid = resolve_company(company_id, channel)
@@ -230,14 +230,14 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
     if any(k in msg for k in ["转人工", "人工客服", "真人客服", "找人工", "人工服务"]):
         result["reply"] = "Sure, transferring you to a human agent now." if lang == "en" else "好的，正在为您转接人工客服，请稍等。"
         result["handoff"] = True; result["mode"] = "user-request"
-        _finish(result, msg, session_id, channel, t0, cid)
+        (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
         return result
 
     hit = sensitive_hit(msg)
     if hit:
         result["reply"] = "您的问题涉及需要人工确认的内容，已为您转人工客服，请稍等。"
         result["handoff"] = True; result["mode"] = "sensitive"
-        _finish(result, msg, session_id, channel, t0, cid)
+        (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
         return result
 
     # 0) 晓寒词典查词意图（中英双向，词典全局共享、公司术语优先）：命中直接按词典作答
@@ -253,7 +253,7 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
                 result["mode"] = "dict"
                 result["sources"] = [{"doc": "晓寒词典", "idx": 0,
                                       "text": dhit.get("word") or dhit.get("term") or q, "score": 1.0}]
-                _finish(result, msg, session_id, channel, t0, cid)
+                (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
                 return result
 
     # 1) FAQ 精确层（仅本公司、当前检索范围；英文先按原问句匹配，未中再用扩展词）
@@ -277,7 +277,7 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
         result["reply"] = faq.get("a_en") if (lang == "en" and faq.get("a_en")) else faq["a"]
         result["faq_hit"] = True; result["mode"] = "faq"
         result["sources"] = [{"doc": "FAQ", "idx": 0, "text": faq["q"], "score": round(score, 3)}]
-        _finish(result, msg, session_id, channel, t0, cid)
+        (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
         return result
 
     # 3) 模型生成（带检索上下文 + 人设）
@@ -323,7 +323,7 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
             result["sources"] = context
             if not context:
                 result["handoff"] = True
-            _finish(result, msg, session_id, channel, t0, cid)
+            (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
             return result
         # 模型全失败 -> 落入知识库模式
 
@@ -344,7 +344,7 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
         result["reply"] = answer
         result["mode"] = "kb-only"
         result["sources"] = strong
-        _finish(result, msg, session_id, channel, t0, cid)
+        (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
         return result
 
     # 5) 无把握 -> 转人工
@@ -354,7 +354,7 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
         result["reply"] = CFG["offline_text"] if not in_work_hours() else CFG["handoff_text"]
     result["handoff"] = True; result["mode"] = "handoff"
     result["sources"] = hits
-    _finish(result, msg, session_id, channel, t0, cid)
+    (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
     return result
 
 USERS_PATH = os.path.join(DATA_DIR, "users.json")
@@ -718,7 +718,7 @@ def enqueue_handoff(msg, session_id, channel, mode, company_id="default"):
     items = load_handoffs()
     item = {"id": f"h{int(time.time()*1000)}", "time": now(), "session": session_id,
             "channel": channel, "question": msg, "mode": mode, "status": "pending", "manual_reply": "",
-            "assignee": "", "claimed_at": "", "company_id": company_id}
+            "assignee": "", "claimed_at": "", "company_id": company_id, "replies": []}
     # 自动分配：只分给被分配到该公司的在线员工（管理员也可接）
     online = [u for u in load_users() if u.get("enabled", True) and u.get("status") == "online"
               and (u.get("role") == "admin" or company_id in (u.get("companies") or []))]
@@ -821,6 +821,94 @@ def public_config():
         p["api_key"] = ("••••" + key[-4:]) if len(key) > 4 else ("••••" if key else "")
     return cfg
 
+
+# ---------------- 小程序（员工移动端）接口 ----------------
+MP_SESSION_DAYS = 30
+
+def _mp_wait_min(item):
+    try:
+        t0 = time.mktime(time.strptime(item.get("time",""), "%Y-%m-%d %H:%M:%S"))
+        return max(0, int((time.time()-t0)//60))
+    except Exception:
+        return 0
+
+def _mp_company_names():
+    return {c["id"]: c.get("name", c["id"]) for c in COMPANIES.companies}
+
+def _mp_handoff_view(item, detail=False):
+    names = _mp_company_names()
+    v = {"id": item["id"], "time": item.get("time",""), "session": item.get("session",""),
+         "channel": item.get("channel","web"), "question": item.get("question",""),
+         "summary": (item.get("question") or "")[:60], "mode": item.get("mode",""),
+         "status": item.get("status","pending"), "assignee": item.get("assignee",""),
+         "claimed": bool(item.get("assignee")) and item.get("status")=="pending",
+         "company_id": item.get("company_id","default"),
+         "company_name": names.get(item.get("company_id","default"), item.get("company_id","default")),
+         "wait_min": _mp_wait_min(item), "manual_reply": item.get("manual_reply",""),
+         "replies": item.get("replies", []), "handled_at": item.get("handled_at","")}
+    if detail:
+        v["messages"] = _mp_session_messages(item.get("session",""), item)
+    return v
+
+def _mp_session_messages(session, handoff=None):
+    msgs = []
+    if os.path.exists(LOG_PATH):
+        for ln in open(LOG_PATH, encoding="utf-8").read().strip().splitlines():
+            try: l = json.loads(ln)
+            except Exception: continue
+            if l.get("session") != session: continue
+            if l.get("q"): msgs.append({"role":"customer","text":l["q"],"time":l.get("time","")})
+            if l.get("a"): msgs.append({"role":"ai","text":l["a"],"time":l.get("time",""),"mode":l.get("mode","")})
+    if handoff:
+        for r in handoff.get("replies", []):
+            msgs.append({"role":"staff","text":r.get("text",""),"time":r.get("time",""),"by":r.get("by","")})
+        if handoff.get("manual_reply") and not handoff.get("replies"):
+            msgs.append({"role":"staff","text":handoff["manual_reply"],"time":handoff.get("handled_at",""),"by":handoff.get("assignee","")})
+    msgs.sort(key=lambda m: m.get("time",""))
+    return msgs[-50:]
+
+def _mp_conversations(user):
+    allowed = user_companies(user)
+    names = _mp_company_names()
+    groups = {}
+    if os.path.exists(LOG_PATH):
+        for ln in open(LOG_PATH, encoding="utf-8").read().strip().splitlines():
+            try: l = json.loads(ln)
+            except Exception: continue
+            cid = l.get("company_id","default")
+            if allowed is not None and cid not in allowed: continue
+            key = (l.get("session","default"), cid, l.get("channel","web"))
+            g = groups.setdefault(key, {"session":key[0],"company_id":cid,"company_name":names.get(cid,cid),
+                "channel":key[2],"count":0,"last_q":"","last_time":"","last_handoff":False})
+            g["count"] += 1
+            if l.get("q"): g["last_q"] = l["q"][:60]
+            g["last_time"] = l.get("time",""); g["last_handoff"] = bool(l.get("handoff"))
+    hos = {i.get("session"): i for i in load_handoffs() if i.get("status")=="pending"}
+    out = []
+    for g in groups.values():
+        h = hos.get(g["session"])
+        g["pending"] = bool(h); g["handoff_id"] = h["id"] if h else ""
+        g["assignee"] = h.get("assignee","") if h else ""
+        out.append(g)
+    out.sort(key=lambda x: x["last_time"], reverse=True)
+    return out[:100]
+
+def _mp_home(user):
+    st = stats()
+    allowed = user_companies(user)
+    comps = st["companies"]
+    if allowed is not None:
+        comps = [c for c in comps if c["id"] in allowed]
+    mine = [i for i in load_handoffs() if i.get("status")=="pending" and (allowed is None or i.get("company_id","default") in allowed)]
+    return {"today_chats": st["today_chats"], "auto_rate": st["auto_rate"],
+            "handoffs_today": st["handoffs_today"], "pending": len(mine),
+            "my_pending": sum(1 for i in mine if i.get("assignee")==user["username"]),
+            "unclaimed": sum(1 for i in mine if not i.get("assignee")),
+            "avg_latency_ms": st["avg_latency_ms"], "trend": st["trend"],
+            "companies": [{"id":c["id"],"name":c.get("name",c["id"]),"today_chats":c.get("today_chats",0),
+                           "pending_handoffs":c.get("pending_handoffs",0)} for c in comps],
+            "user": public_user(user)}
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, fmt, *args):
         pass
@@ -834,7 +922,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-API-Key, X-Connector-Token")
         self.end_headers()
         self.wfile.write(body)
 
@@ -888,6 +976,66 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/health":
             return self._send(200, {"ok": True, "time": now(), "kb": KB.status(),
                                     "providers": [{"id": p["id"], "name": p["name"], "usable": GW.usable(p)} for p in CFG["providers"]]})
+
+        # ---- 小程序 GET ----
+        if path.startswith("/api/mp/"):
+            mu = current_user(self)
+            if not mu:
+                return self._send(401, {"ok": False, "error": "未登录", "need_login": True})
+            q = parse_qs(urlparse(self.path).query)
+            def qp(k, d=""): return q.get(k, [d])[0]
+            if path == "/api/mp/me":
+                return self._send(200, {"ok": True, "user": public_user(mu), "companies": _mp_home(mu)["companies"]})
+            if path == "/api/mp/home":
+                return self._send(200, {"ok": True, **_mp_home(mu)})
+            if path == "/api/mp/companies":
+                return self._send(200, {"ok": True, "companies": _mp_home(mu)["companies"]})
+            if path == "/api/mp/handoffs":
+                items = load_handoffs()
+                allowed = user_companies(mu)
+                if allowed is not None:
+                    items = [i for i in items if i.get("company_id","default") in allowed]
+                cid = qp("company"); stt = qp("status", "pending")
+                if cid: items = [i for i in items if i.get("company_id","default")==cid]
+                if stt != "all": items = [i for i in items if i.get("status")==stt]
+                views = [_mp_handoff_view(i) for i in reversed(items[-200:])]
+                return self._send(200, {"ok": True, "pending": sum(1 for v in views if v["status"]=="pending"),
+                                        "unclaimed": sum(1 for v in views if v["status"]=="pending" and not v["assignee"]),
+                                        "items": views})
+            if path == "/api/mp/handoff":
+                target = next((i for i in load_handoffs() if i["id"]==qp("id")), None)
+                if not target: return self._send(404, {"ok": False, "error": "未找到该会话"})
+                if not user_can_company(mu, target.get("company_id","default")):
+                    return self._send(403, {"ok": False, "error": "该会话属于未分配给你的公司"})
+                return self._send(200, {"ok": True, "item": _mp_handoff_view(target, detail=True)})
+            if path == "/api/mp/conversations":
+                return self._send(200, {"ok": True, "items": _mp_conversations(mu)})
+            if path == "/api/mp/conversation":
+                sess = qp("session"); cid = qp("company") or None
+                if cid and not user_can_company(mu, COMPANIES.resolve(cid)):
+                    return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
+                h = next((i for i in load_handoffs() if i.get("session")==sess and i.get("status")=="pending"), None)
+                return self._send(200, {"ok": True, "session": sess,
+                                        "messages": _mp_session_messages(sess, h),
+                                        "handoff": _mp_handoff_view(h) if h else None})
+            if path == "/api/mp/dashboard":
+                if mu.get("role")!="admin" and not mu.get("can_dashboard", True):
+                    return self._send(403, {"ok": False, "error": "你没有看板权限，请联系管理员开通"})
+                rd = qp("range","1"); rd = int(rd) if rd in ("1","7","30") else 1
+                d = dashboard(rd)
+                allowed = user_companies(mu)
+                if allowed is not None:
+                    d = {**d, "companies": [c for c in d["companies"] if c["id"] in allowed]}
+                slim = {"range": d["range"], "metrics": d["metrics"], "series": d["series"],
+                        "companies": d["companies"], "platforms": d["platforms"], "funnel": d["funnel"],
+                        "employees": d["employees"], "generated_at": d["generated_at"]}
+                return self._send(200, {"ok": True, **slim})
+            if path == "/api/mp/users":
+                if mu.get("role") != "admin":
+                    return self._send(403, {"ok": False, "error": "仅管理员可查看员工管理"})
+                return self._send(200, {"ok": True, "users": [public_user(u) for u in load_users()],
+                                        "stats": employee_stats(), "max_employees": MAX_EMPLOYEES})
+            return self._send(404, {"ok": False, "error": "not found"})
         if path == "/api/admin/config":
             return self._send(200, public_config())
         if path == "/api/admin/kb":
@@ -1459,6 +1607,90 @@ class Handler(BaseHTTPRequestHandler):
                     CFG["mcp_tools"] = body["mcp_tools"]
                 save_config(CFG)
             return self._send(200, {"ok": True})
+
+        # ---- 小程序 POST ----
+        if path == "/api/mp/login":
+            users = load_users()
+            u = next((x for x in users if x["username"] == body.get("username")), None)
+            if not u or not u.get("enabled", True):
+                return self._send(401, {"ok": False, "error": "账号不存在或已停用"})
+            _s, h = hash_pw(body.get("password", ""), u["salt"])
+            if not hmac.compare_digest(h, u["pw_hash"]):
+                return self._send(401, {"ok": False, "error": "密码错误"})
+            token = secrets.token_urlsafe(32)
+            SESSIONS[token] = {"user_id": u["id"], "exp": time.time() + MP_SESSION_DAYS*24*3600, "kind": "mp"}
+            u["last_seen"] = now()
+            if u.get("status") == "offline": u["status"] = "online"
+            save_users(users); audit(u["username"], "mp.login")
+            return self._send(200, {"ok": True, "token": token, "expires_days": MP_SESSION_DAYS,
+                                    "user": public_user(u), "companies": _mp_home(u)["companies"]})
+        if path.startswith("/api/mp/"):
+            mu = current_user(self)
+            if not mu:
+                return self._send(401, {"ok": False, "error": "未登录", "need_login": True})
+            if path == "/api/mp/logout":
+                tok = self.headers.get("Authorization","").replace("Bearer ","")
+                SESSIONS.pop(tok, None)
+                return self._send(200, {"ok": True})
+            if path == "/api/mp/presence":
+                users = load_users(); u = next((x for x in users if x["id"]==mu["id"]), None)
+                if u: u["status"] = body.get("status","online"); u["last_seen"] = now(); save_users(users)
+                return self._send(200, {"ok": True})
+            if path == "/api/mp/change-password":
+                users = load_users(); u = next(x for x in users if x["id"]==mu["id"])
+                _s, h = hash_pw(body.get("old_password",""), u["salt"])
+                if not hmac.compare_digest(h, u["pw_hash"]):
+                    return self._send(401, {"ok": False, "error": "原密码错误"})
+                if len(body.get("new_password","")) < 6:
+                    return self._send(400, {"ok": False, "error": "新密码至少 6 位"})
+                u["salt"], u["pw_hash"] = hash_pw(body["new_password"]); u["must_change"] = False
+                save_users(users); audit(u["username"], "mp.password.change")
+                return self._send(200, {"ok": True})
+            if path == "/api/mp/suggest":
+                qtext = (body.get("question") or body.get("message") or "").strip()
+                if not qtext: return self._send(400, {"ok": False, "error": "问题为空"})
+                cid_req = body.get("company_id") or None
+                if cid_req and not user_can_company(mu, COMPANIES.resolve(cid_req)):
+                    return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
+                r = reply(qtext, body.get("session_id","mp-suggest"), "mp", company_id=cid_req, record=False)
+                return self._send(200, {"ok": True, "suggestion": r["reply"], "mode": r["mode"],
+                                        "handoff": r["handoff"], "sources": r["sources"][:3],
+                                        "company_id": r["company_id"]})
+            if path in ("/api/mp/handoffs/claim", "/api/mp/handoffs/reply", "/api/mp/handoffs/close"):
+                items = load_handoffs()
+                target = next((i for i in items if i["id"]==body.get("id")), None)
+                if not target: return self._send(404, {"ok": False, "error": "未找到该会话"})
+                if not user_can_company(mu, target.get("company_id","default")):
+                    return self._send(403, {"ok": False, "error": "该会话属于未分配给你的公司"})
+                if path == "/api/mp/handoffs/claim":
+                    if body.get("assign_to") and mu["role"]=="admin":
+                        target["assignee"] = body["assign_to"]
+                    else:
+                        target["assignee"] = mu["username"]
+                    target["claimed_at"] = now(); save_handoffs(items)
+                    audit(mu["username"], "mp.handoff.claim", target["id"])
+                    return self._send(200, {"ok": True, "item": _mp_handoff_view(target, detail=True)})
+                if path == "/api/mp/handoffs/reply":
+                    text = (body.get("reply") or "").strip()
+                    if not text: return self._send(400, {"ok": False, "error": "回复不能为空"})
+                    if not target.get("assignee"):
+                        target["assignee"] = mu["username"]; target["claimed_at"] = now()
+                    send_result = None
+                    ch = target.get("channel",""); user_id = target["session"].split(":",1)[-1]
+                    if ch in ("wechat-kf","webhook"):
+                        try: send_result = get_connector(ch).send_reply(user_id, text, target["session"])
+                        except Exception as e: send_result = {"ok": False, "error": str(e)}
+                    target.setdefault("replies", []).append({"by": mu["username"], "text": text, "time": now()})
+                    target["manual_reply"] = text
+                    if body.get("close"):
+                        target["status"] = "done"; target["handled_at"] = now()
+                    save_handoffs(items); audit(mu["username"], "mp.handoff.reply", f"{target['id']} close={bool(body.get('close'))}")
+                    return self._send(200, {"ok": True, "send_result": send_result, "item": _mp_handoff_view(target, detail=True)})
+                target["status"] = "done"; target["handled_at"] = now()
+                if not target.get("assignee"): target["assignee"] = mu["username"]
+                save_handoffs(items); audit(mu["username"], "mp.handoff.close", target["id"])
+                return self._send(200, {"ok": True, "item": _mp_handoff_view(target, detail=True)})
+            return self._send(404, {"ok": False, "error": "not found"})
         if path == "/api/auth/login":
             users = load_users()
             u = next((x for x in users if x["username"] == body.get("username")), None)
