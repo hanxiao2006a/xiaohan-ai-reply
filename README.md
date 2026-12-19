@@ -12,3 +12,12 @@ GitHub Pages 托管的是交互预览版（演示数据）：打开仓库 Pages 
 
 ## 说明
 GitHub Pages 只能托管静态页面，正式版后端需部署到上述云平台或本地运行。
+
+
+## 微信小程序版（v1.4.1）
+
+员工移动端：登录、工作台、待人工队列、接单回复、AI 话术、看板、员工管理，后端接口为 app.py 新增的 `/api/mp/*` 小程序接口。
+
+- 工程位置：`miniprogram/`（工程包 `miniprogram/晓寒AI回复系统-微信小程序版.zip`，说明见 `miniprogram/README.md`）
+- 合规说明：不含 PK 邀约与一键分享链接。
+- 发布要求：需小程序 AppID + 后端 https 域名（国内 ICP 备案）+ request 合法域名配置。
