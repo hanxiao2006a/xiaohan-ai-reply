@@ -9,6 +9,10 @@
 
 连接器通过回调 on_message(user_id, text, session_id, channel) 调用核心引擎，
 引擎返回 {reply, handoff, ...}；handoff=True 时连接器执行转人工。
+
+Agent 智能体双模式约定：reply 永远是客户可见文本。公司自动外发开关关闭时，
+智能体原文只在引擎的待粘贴队列里，reply 只是等待语，连接器绝不能发送智能体原文；
+开关开启时 reply 才是智能体结果，连接器发送后应把 send_result 回填给引擎留发送记录。
 """
 
 class BaseConnector:
@@ -24,10 +28,10 @@ class BaseConnector:
     def enabled(self):
         return bool(self.cfg.get("enabled"))
 
-    def handle_incoming(self, user_id, text, session_id=None):
-        """统一入口：调引擎 -> 返回引擎结果。"""
+    def handle_incoming(self, user_id, text, session_id=None, **kwargs):
+        """统一入口：调引擎 -> 返回引擎结果。kwargs 可带 company_id/shop/platform/context_note。"""
         session_id = session_id or f"{self.id}:{user_id}"
-        return self.on_message(text, session_id, self.id)
+        return self.on_message(text, session_id, self.id, **kwargs)
 
     def send_reply(self, user_id, text, session_id=None):
         raise NotImplementedError

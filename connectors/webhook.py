@@ -37,17 +37,37 @@ class WebhookConnector(BaseConnector):
         user_id = str(body.get("user_id") or "anonymous")
         text = str(body.get("message") or "")
         session_id = body.get("session_id") or f"webhook:{user_id}"
-        r = self.handle_incoming(user_id, text, session_id=session_id)
-        out = {"ok": True, "reply": r["reply"], "handoff": r["handoff"], "mode": r["mode"],
-               "sources": r.get("sources", []), "session_id": session_id}
+        r = self.handle_incoming(user_id, text, session_id=session_id,
+                                 company_id=body.get("company_id") or None,
+                                 shop=body.get("shop", ""), platform=body.get("platform", "webhook"),
+                                 context_note=body.get("context_note", ""), created_by="webhook")
+        # reply 永远是客户可见文本：待粘贴模式下只是等待语，智能体原文不进入连接器。
+        out = {"ok": True, "reply": r["reply"], "customer_reply": r.get("customer_reply", r["reply"]),
+               "handoff": r["handoff"], "mode": r["mode"], "sources": r.get("sources", []),
+               "session_id": session_id, "delivery": r.get("delivery", "auto_reply"),
+               "paste_required": bool(r.get("paste_required")), "paste_item_id": r.get("paste_item_id", ""),
+               "paste_status": r.get("paste_status", ""), "auto_sent": bool(r.get("auto_sent")),
+               "agent_auto_send": bool(r.get("agent_auto_send")), "shop": r.get("shop", ""),
+               "platform": r.get("platform", "webhook"), "company_id": r.get("company_id", "default")}
         reply_url = body.get("reply_url") or self.cfg.get("reply_url")
+        send_result = None
         if reply_url:
+            payload = {"user_id": user_id, "text": r["reply"], "session_id": session_id,
+                       "handoff": r["handoff"], "event": "handoff" if r["handoff"] else "reply",
+                       "delivery": out["delivery"], "paste_item_id": out["paste_item_id"],
+                       "paste_required": out["paste_required"], "auto_sent": out["auto_sent"],
+                       "shop": out["shop"], "platform": out["platform"], "company_id": out["company_id"]}
             try:
-                self._post(reply_url, {"user_id": user_id, "text": r["reply"],
-                                       "session_id": session_id, "handoff": r["handoff"],
-                                       "event": "handoff" if r["handoff"] else "reply"})
+                code = self._post(reply_url, payload)
+                send_result = {"ok": 200 <= code < 300, "status": code, "via": "reply_url"}
             except Exception as e:
+                send_result = {"ok": False, "error": str(e), "via": "reply_url"}
                 self.logger(f"[webhook] 回调 reply_url 失败: {e}")
+        elif out["delivery"] == "agent_auto_send":
+            # 无回调地址时，HTTP 响应本身就是交付给调用方的发送通道。
+            send_result = {"ok": True, "via": "http_response"}
+        if send_result is not None:
+            out["send_result"] = send_result
         return out
 
     def send_reply(self, user_id, text, session_id=None):

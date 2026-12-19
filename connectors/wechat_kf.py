@@ -129,13 +129,20 @@ class WeChatKFConnector(BaseConnector):
                 text = (m.get("text") or {}).get("content", "")
                 if not user_id or not text:
                     continue
-                r = self.handle_incoming(user_id, text, session_id=f"wechat-kf:{user_id}")
+                r = self.handle_incoming(user_id, text, session_id=f"wechat-kf:{user_id}",
+                                         shop=self.cfg.get("shop", ""), platform="wechat-kf",
+                                         created_by="wechat-kf")
+                # reply 是客户可见文本：待粘贴模式下只是等待语；自动外发模式下才是智能体结果。
+                send_result = self.send_reply(user_id, r["reply"])
+                transfer_result = None
                 if r.get("handoff"):
-                    self.send_reply(user_id, r["reply"])
-                    self.transfer_to_human(user_id, reason=r.get("mode", ""))
-                else:
-                    self.send_reply(user_id, r["reply"])
-                results.append({"user": user_id, "mode": r.get("mode"), "handoff": r.get("handoff")})
+                    transfer_result = self.transfer_to_human(user_id, reason=r.get("mode", ""))
+                results.append({"user": user_id, "mode": r.get("mode"), "handoff": r.get("handoff"),
+                                "delivery": r.get("delivery", "auto_reply"),
+                                "paste_required": bool(r.get("paste_required")),
+                                "paste_item_id": r.get("paste_item_id", ""),
+                                "auto_sent": bool(r.get("auto_sent")),
+                                "send_result": send_result, "transfer_result": transfer_result})
         return "success", results
 
     def status(self):
