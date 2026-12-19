@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Agent智能体网关：提供方注册表 + OpenAI 兼容协议统一接入（v1.5）。
+"""Agent智能体网关：提供方注册表 + OpenAI 兼容协议统一接入（v1.5.1）。
 注册表分两区：大模型（kind=model）与 Agent 智能体（kind=agent：OpenClaw/WorkBuddy/Codex/豆包/Gemini/Hermes/Webhook）；后台可新增自定义提供方。
 健康检查、失败自动切换（跨提供方）、用量统计。纯标准库（urllib）。"""
 import json, os, time, urllib.request, urllib.error
@@ -45,7 +45,7 @@ PROVIDER_REGISTRY = [
     {"id": "openclaw", "kind": "agent", "name": "OpenClaw 智能体（小龙虾）", "base_url": "http://127.0.0.1:18789/v1",
      "model": "openclaw/default", "models": ["openclaw/default"], "type": "agent",
      "need_key": False, "key_url": "https://docs.openclaw.ai/gateway",
-     "note": "Agent智能体：OpenClaw 本地网关走 OpenAI 兼容接口。先启动 OpenClaw 网关并开启兼容接口；网关开了鉴权才需要填 Token（填在 API Key 处），没开可留空。系统会把知识库检索结果随问题一起发给智能体。默认关闭，网关跑起来后再启用。", "api_key": "", "enabled": False},
+     "note": "Agent智能体：OpenClaw 本地网关走 OpenAI 兼容接口。先启动 OpenClaw 网关并开启兼容接口；网关开了鉴权才需要填 Token（填在 API Key 处），没开可留空。系统会把知识库检索结果随问题一起发给智能体；结果默认进待粘贴，公司开启自动外发后才经连接器发送。默认关闭，网关跑起来后再启用。", "api_key": "", "enabled": False},
     {"id": "workbuddy", "kind": "agent", "name": "WorkBuddy 智能体（腾讯）", "base_url": "",
      "model": "", "models": [], "type": "agent",
      "need_key": True, "key_url": "",
@@ -53,7 +53,7 @@ PROVIDER_REGISTRY = [
     {"id": "codex", "kind": "agent", "name": "Codex 智能体（OpenAI）", "base_url": "https://api.openai.com/v1",
      "model": "gpt-5-codex", "models": ["gpt-5-codex"], "type": "agent",
      "need_key": True, "key_url": "https://platform.openai.com/api-keys",
-     "note": "Agent智能体：OpenAI Codex 编程智能体模型，走 OpenAI 兼容接口，填 OpenAI API Key（ChatGPT 订阅不等于 API 额度）。模型名可按账号可用模型改。适合技术类问答作大脑；普通客服问答更推荐 DeepSeek/GPT。", "api_key": "", "enabled": False},
+     "note": "Agent智能体：OpenAI Codex 编程智能体模型，走 OpenAI 兼容接口，填 OpenAI API Key（ChatGPT 订阅不等于 API 额度）。模型名可按账号可用模型改。适合技术类问答生成；普通客服问答更推荐 DeepSeek/GPT。智能体结果默认进待粘贴，公司开启自动外发后才经连接器发送。", "api_key": "", "enabled": False},
     {"id": "doubao-agent", "kind": "agent", "name": "豆包 Agent（火山方舟）", "base_url": "https://ark.cn-beijing.volces.com/api/v3",
      "model": "", "models": ["doubao-1-5-pro-32k", "doubao-1-5-lite-32k"], "type": "agent",
      "need_key": True, "key_url": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
@@ -69,7 +69,7 @@ PROVIDER_REGISTRY = [
     {"id": "agent-webhook", "kind": "agent", "name": "通用 Agent Webhook", "base_url": "http://127.0.0.1:9000/agent/chat",
      "model": "agent", "models": ["agent"], "type": "agent-webhook",
      "need_key": False, "key_url": "",
-     "note": "Agent智能体兜底接入：把任意外部智能体端点当回复生成器。系统 POST {question, context, company, lang, message, session_id, messages, kb_context}，期望返回 {reply}（也认 text/content/output/answer/choices 或纯文本）。Key 作为 Bearer 鉴权头发送（可留空），也支持自定义 headers。默认关闭，端点就绪后再启用。", "api_key": "", "enabled": False},
+     "note": "Agent智能体兜底接入：把任意外部智能体端点当生成器。系统 POST {question, context, company, lang, message, session_id, messages, kb_context}，期望返回 {reply}（也认 text/content/output/answer/choices 或纯文本）。Key 作为 Bearer 鉴权头发送（可留空），也支持自定义 headers。默认关闭，端点就绪后再启用。", "api_key": "", "enabled": False},
     {"id": "local", "kind": "model", "name": "本地模型（Ollama/LM Studio/vLLM）", "base_url": "http://localhost:11434/v1",
      "model": "qwen2.5:3b", "models": ["qwen2.5:3b", "qwen2.5:1.5b", "qwen2.5:7b", "llama3.1:8b"],
      "need_key": False, "key_url": "https://ollama.com/download",

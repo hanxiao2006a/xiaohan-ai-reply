@@ -1,6 +1,6 @@
 # 晓寒AI回复系统
 
-综合智能 AI 客服回复系统（v1.5）：大模型（DeepSeek/Kimi/通义/智谱/豆包/文心/混元/MiniMax/GPT/本地模型）+ Agent智能体接入（OpenClaw/WorkBuddy/Codex/豆包/Gemini/Hermes/Webhook，回复大脑二选一）+ 多公司知识库（100 公司 × 树形文件夹）+ 晓寒词典中英切换 + 微信客服连接器 + MCP/REST 智能体接口 + 5 个动态数据看板 + 一键导出 + 员工权限（1 管理员 + 10 员工）。
+综合智能 AI 客服回复系统（v1.5.1）：大模型自动回复（DeepSeek/Kimi/通义/智谱/豆包/文心/混元/MiniMax/GPT/本地模型）+ Agent智能体生成（OpenClaw/WorkBuddy/Codex/豆包/Gemini/Hermes/Webhook；默认待粘贴，公司开启自动外发后经连接器发送并留记录）+ 多公司知识库（100 公司 × 树形文件夹）+ 晓寒词典中英切换 + 微信客服连接器 + MCP/REST 智能体接口 + 5 个动态数据看板 + 一键导出 + 员工权限（1 管理员 + 10 员工）。
 
 ## 在线预览
 GitHub Pages 托管的是交互预览版（演示数据）：打开仓库 Pages 地址即可体验界面与风格实验室。
