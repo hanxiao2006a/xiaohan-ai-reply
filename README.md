@@ -13,9 +13,9 @@ GitHub Pages 托管的是交互预览版（演示数据）：打开仓库 Pages 
 ## 说明
 GitHub Pages 只能托管静态页面，正式版后端需部署到上述云平台或本地运行。
 
-## HTML 全功能版（v1.0.3）
+## HTML 全功能版（v1.0.4）
 
-v1.0.3 大模型与 Agent智能体为两个独立板块（大模型：DeepSeek/GPT 等；Agent智能体：OpenClaw/WorkBuddy/Codex/豆包/谷歌Gemini/Hermes/Webhook），回复大脑二选一。
+v1.0.4 大模型与 Agent智能体为两个独立板块（大模型：DeepSeek/GPT 等；Agent智能体：OpenClaw/WorkBuddy/Codex/豆包/谷歌Gemini/Hermes/Webhook），回复大脑二选一。v1.0.4 智能体负责调用生成、结果进待粘贴复制到对应店铺，含按店铺的自动外发开关（默认关）。
 
 - 文件：`晓寒AI回复系统-HTML全功能版.html`（使用说明：`晓寒AI回复系统-HTML全功能版-使用说明.txt`）
 - 直达链接：https://hanxiao2006a.github.io/xiaohan-ai-reply/%E6%99%93%E5%AF%92AI%E5%9B%9E%E5%A4%8D%E7%B3%BB%E7%BB%9F-HTML%E5%85%A8%E5%8A%9F%E8%83%BD%E7%89%88.html
