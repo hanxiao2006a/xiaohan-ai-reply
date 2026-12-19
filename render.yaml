@@ -1,0 +1,20 @@
+# Render 一键部署（Blueprint）：把本项目推到 GitHub 后，在 Render 选 New → Blueprint 导入即可
+# 免费版注意：闲置 15 分钟休眠、冷启动约 50 秒、文件系统不持久（重启/重新部署后 data/ 清空）
+# 数据对策：后台「一键导出全部」定期备份；或升级付费实例并启用下方 disk 持久盘
+services:
+  - type: web
+    name: xiaohan-ai-reply
+    env: docker
+    plan: free
+    region: singapore        # 新加坡离国内最近，延迟最低
+    healthCheckPath: /api/health
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      # PORT 由 Render 自动注入，app.py 会读取，无需设置
+      # - key: DATA_DIR       # 启用持久盘时取消注释
+      #   value: /app/data
+    # disk:                   # 持久盘需要付费实例（Starter 起），免费版不可用
+    #   name: xiaohan-data
+    #   mountPath: /app/data
+    #   sizeGB: 1
