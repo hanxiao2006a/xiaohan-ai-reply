@@ -1,0 +1,18 @@
+[Unit]
+Description=Xiaohan AI Reply System
+After=network.target
+
+[Service]
+User=xiaohan
+Group=xiaohan
+WorkingDirectory=/opt/xiaohan-ai-reply
+# 只监听本机，由 nginx 反向代理对外；不用 nginx 时把 HOST 改成 0.0.0.0 并放行 8765
+Environment=HOST=127.0.0.1
+Environment=PORT=8765
+Environment=DATA_DIR=/opt/xiaohan-ai-reply/data
+ExecStart=/opt/xiaohan-ai-reply/.venv/bin/python app.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target
