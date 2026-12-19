@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="zh-CN" data-theme="dark"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>晓寒AI回复系统 v1.5 · AI 指挥舱</title>
+<title>晓寒AI回复系统 v1.5.1 · AI 指挥舱</title>
 <style>
 /* ===== 10 套主题（移植自预览版风格实验室；变量映射到正式版） ===== */
 body[data-t="deep"]{--bg:#070b1a;--bg2:#0b1226;--card:rgba(16,24,52,.72);--card-solid:#0d1430;--text:#e8f2ff;--muted:#8ea3c8;--border:rgba(94,234,255,.16);--border2:rgba(167,139,250,.22);--input:#0a1128;--cyan:#22d3ee;--violet:#a78bfa;--pink:#f472b6;--green:#34d399;--amber:#fbbf24;--red:#fb7185;--on-accent:#fff;--shadow:rgba(0,0,0,.18);--topbg:linear-gradient(90deg,rgba(10,16,38,.94),rgba(24,16,56,.92))}
@@ -164,6 +164,7 @@ body[data-b="gold"] aside button,body[data-b="gold"] .db-tab,body[data-b="gold"]
 <button data-tab="chat">测试对话</button>
 <button data-tab="semi">话术助手</button>
 <button data-tab="queue">待人工队列 <span id="qcount" class="pill"></span></button>
+<button data-tab="paste">待粘贴 <span id="pcount" class="pill"></span></button>
 <button data-tab="kb">知识库</button>
 <button data-tab="dict">词典与术语</button>
 <button data-tab="models" data-admin="1">大模型</button>
@@ -442,7 +443,7 @@ function metricCards(d){
   var m=d.metrics,p=DB.prev?DB.prev.metrics:null;
   function delta(k,goodUp){if(!p)return"";var df=m[k]-p[k];if(!df)return"";var up=df>0;var good=goodUp?up:!up;
     return ' <span class="db-delta '+(good?"db-up":"db-dn")+'">'+(up?"▲":"▼")+Math.abs(df).toFixed(1)+'</span>'}
-  var cards=[["chats","会话量",0,"",true],["auto_rate","自动回复率",1,"%",true],["handoffs","转人工",0,"",false],["pending","待人工",0,"",false],["avg_latency_ms","平均响应(ms)",0,"",false],["satisfaction_est","满意度估算",1,"%",true]];
+  var cards=[["chats","会话量",0,"",true],["auto_rate","自动回复率",1,"%",true],["handoffs","转人工",0,"",false],["pending","待人工",0,"",false],["paste_pending","待粘贴",0,"",false],["avg_latency_ms","平均响应(ms)",0,"",false],["satisfaction_est","满意度估算",1,"%",true]];
   return '<div class="db-grid">'+cards.map(function(c){return '<div class="db-card"><div class="db-num" data-m="'+c[0]+'" data-dec="'+c[2]+'" data-suf="'+c[3]+'">0</div><div class="db-lb">'+c[1]+delta(c[0],c[4])+'</div></div>'}).join("")+'</div>';
 }
 function nodesHTML(d){
@@ -452,7 +453,7 @@ function nodesHTML(d){
 function feedListHTML(d,limit){
   var list=limit?d.feed.slice(0,limit):d.feed;
   return '<div class="db-feed">'+list.map(function(f,i){var isNew=i<DB.feedSeen&&DB.feedSeen>0;
-    return '<div class="db-fi'+(f.handoff?" hot":"")+(isNew?" new":"")+'"><span class="db-plat">'+esc(f.channel)+'</span><div style="flex:1"><div class="q">'+esc(f.q||"（空消息）")+'</div><div class="m">'+esc(f.time)+' · '+esc(f.company)+' · '+(f.provider?esc(f.provider)+" · ":"")+f.latency_ms+'ms</div></div><span class="db-tag '+(f.handoff?"hum":"auto")+'">'+(f.handoff?"转人工":"AI已回复")+'</span></div>'}).join("")+"</div>";
+    return '<div class="db-fi'+(f.handoff?" hot":"")+(isNew?" new":"")+'"><span class="db-plat">'+esc(f.channel)+'</span><div style="flex:1"><div class="q">'+esc(f.q||"（空消息）")+'</div><div class="m">'+esc(f.time)+' · '+esc(f.company)+' · '+(f.provider?esc(f.provider)+" · ":"")+f.latency_ms+'ms</div></div><span class="db-tag '+(f.handoff?"hum":"auto")+'">'+(f.paste_required?"待粘贴":(f.delivery==="agent_auto_send"?"智能体自动外发":(f.handoff?"转人工":"AI已回复")))+'</span></div>'}).join("")+"</div>";
 }
 function platItems(d){return (d.platforms||[]).map(function(p){return{label:p.name,value:p.chats}})}
 function renderOverview(d){
@@ -667,8 +668,8 @@ function boardRows(){
     ["周一","周二","周三","周四","周五","周六","周日"].forEach(function(wd,i){rows.push([wd].concat((d.heat&&d.heat[i])||[]))});
     return{name:"多维分析-"+dimName,rows:rows};
   }
-  if(DB.board==="overview")return{name:"指挥舱总览",rows:[["指标","值"],["会话量",d.metrics.chats],["自动回复率%",d.metrics.auto_rate],["转人工",d.metrics.handoffs],["待人工",d.metrics.pending],["平均响应ms",d.metrics.avg_latency_ms],["满意度估算%",d.metrics.satisfaction_est]].concat(d.series.map(function(s){return["趋势:"+s.label,s.chats]})).concat((d.platforms||[]).map(function(p){return["平台:"+p.name,p.chats]}))};
-  if(DB.board==="feed")return{name:"实时会话流",rows:[["时间","平台","公司","问题","状态","模型","延迟ms"]].concat(d.feed.map(function(f){return[f.time,f.channel,f.company,f.q,f.handoff?"转人工":"AI已回复",f.provider,f.latency_ms]}))};
+  if(DB.board==="overview")return{name:"指挥舱总览",rows:[["指标","值"],["会话量",d.metrics.chats],["自动回复率%",d.metrics.auto_rate],["转人工",d.metrics.handoffs],["待人工",d.metrics.pending],["待粘贴",d.metrics.paste_pending||0],["平均响应ms",d.metrics.avg_latency_ms],["满意度估算%",d.metrics.satisfaction_est]].concat(d.series.map(function(s){return["趋势:"+s.label,s.chats]})).concat((d.platforms||[]).map(function(p){return["平台:"+p.name,p.chats]}))};
+  if(DB.board==="feed")return{name:"实时会话流",rows:[["时间","平台","公司","问题","状态","模型","延迟ms"]].concat(d.feed.map(function(f){return[f.time,f.channel,f.company,f.q,f.paste_required?"待粘贴":(f.delivery==="agent_auto_send"?"智能体自动外发":(f.handoff?"转人工":"AI已回复")),f.provider,f.latency_ms]}))};
   if(DB.board==="models")return{name:"模型用量",rows:[["提供方","模型","可用","调用","成功","失败","成功率%","Token","最近延迟ms"]].concat(d.models.map(function(m){return[m.name,m.model,m.usable?"是":"否",m.calls,m.ok,m.fail,m.success_rate,m.tokens,m.last_latency_ms]}))};
   if(DB.board==="companies")return{name:"公司业绩",rows:[["公司","会话量","自动回复率%","转人工率%","待处理","满意度%","平均延迟ms"]].concat(d.companies.map(function(c){return[c.name,c.chats,c.auto_rate,c.handoff_rate,c.pending,c.satisfaction_est||"",c.avg_latency_ms||""]}))};
   return{name:"员工效能",rows:[["员工","角色","状态","接待","已处理","待处理","平均响应s"]].concat(d.employees.map(function(e){return[e.username,e.role,e.status,e.assigned+e.handled,e.handled,e.pending,e.avg_response_s]}))};
@@ -715,21 +716,34 @@ window.__dbReload=load;
 
 <section id="tab-chat" class="hidden"><div class="card"><h2>模拟客户提问</h2>
 <div class="row"><div><label>公司</label><select id="chat_company"></select></div>
+<div><label>店铺（待粘贴/发送记录）</label><input id="chat_shop" placeholder="默认公司名"></div>
+<div><label>平台</label><select id="chat_platform"><option>淘宝</option><option>京东</option><option>拼多多</option><option>抖音</option><option>快手</option><option>视频号</option><option>微信客服</option><option>支付宝</option><option>其他</option></select></div>
 <div><label>检索范围</label><select id="chat_scope"><option value="all">全公司</option><option value="subtree">当前文件夹（含子集）</option><option value="single">仅当前文件夹</option></select></div>
 <div><label>当前文件夹</label><input id="chat_folder" readonly value="（根目录）"></div></div>
 <div id="chatbox"></div>
 <div class="row" style="margin-top:10px"><input id="q" placeholder="输入客户问题，回车发送" style="flex:4"><button class="btn" id="send" style="margin-top:0">发送</button></div>
-<p class="tip">流程：晓寒词典查词 → FAQ 精确命中 → 本公司知识库检索 → 模型带资料生成 → 无把握转人工。检索只在本公司内进行，不会串到其他公司。</p></div></section>
+<p class="tip">流程：晓寒词典查词 → FAQ 精确命中 → 本公司知识库检索 → 生成。生成方式为大模型时自动回复；为智能体时按公司自动外发开关分流：关=结果进待粘贴（不外发），开=经连接器外发并留发送记录。检索只在本公司内进行，不会串到其他公司。</p></div></section>
 
 <section id="tab-semi" class="hidden"><div class="card"><h2>半自动话术助手（淘宝/京东/拼多多/抖音/快手/视频号/支付宝）</h2>
-<div class="row"><div><label>公司</label><select id="semi_company"></select></div><div><label>平台</label><select id="semi_platform"><option>淘宝</option><option>京东</option><option>拼多多</option><option>抖音</option><option>快手</option><option>视频号</option><option>支付宝</option><option>其他</option></select></div>
+<div class="row"><div><label>公司</label><select id="semi_company"></select></div><div><label>店铺（存入待粘贴时用）</label><input id="semi_shop" placeholder="默认公司名"></div><div><label>平台</label><select id="semi_platform"><option>淘宝</option><option>京东</option><option>拼多多</option><option>抖音</option><option>快手</option><option>视频号</option><option>支付宝</option><option>其他</option></select></div>
 <div><label>订单/上下文备注（可选）</label><input id="semi_ctx" placeholder="如：订单已发货，单号 SF123"></div></div>
 <label>买家问题（粘贴进来）</label><textarea id="semi_q" placeholder="把买家的话粘到这里"></textarea>
 <button class="btn" id="semi_gen">生成推荐回复</button>
 <div id="semi_out" style="margin-top:12px"></div>
-<p class="tip">生成后点「复制回复」，到平台客服窗口粘贴发送。这些平台的官方自动回复需服务商资质，半自动模式零封号风险（详见《平台接入可行性与路线图》）。</p></div></section>
+<p class="tip">生成后可直接「复制回复」去平台粘贴，也可「存入待粘贴」按店铺排队处理。话术助手只生成不发送；智能体生成结果默认进待粘贴，自动外发开关只影响客户会话中的智能体大脑结果。</p></div></section>
 
 <section id="tab-queue" class="hidden"><div class="card alert"><h2>待人工队列</h2><div id="queue">加载中…</div></div></section>
+
+<section id="tab-paste" class="hidden">
+<div class="card"><h2>智能体待粘贴 / 发送记录</h2>
+<p class="tip">智能体负责调用生成，员工复制结果粘贴到对应店铺。自动外发关闭时，智能体结果只进待粘贴，不会发送给客户；开启时，客户会话中的智能体结果会经连接器自动外发并在下方留发送记录。手动「调用生成」和话术助手存入的结果始终先待粘贴，方便员工确认。</p>
+<div class="row"><div><label>公司（开关与筛选）</label><select id="paste_company"></select></div>
+<div><label>店铺筛选</label><input id="paste_shop_filter" placeholder="输入店铺名筛选"></div>
+<div><label>平台筛选</label><select id="paste_platform_filter"><option value="">全部平台</option><option>淘宝</option><option>京东</option><option>拼多多</option><option>抖音</option><option>快手</option><option>视频号</option><option>微信客服</option><option>支付宝</option><option>webhook</option><option>其他</option></select></div>
+<div><label>状态</label><select id="paste_status_filter"><option value="pending">待粘贴</option><option value="done">已粘贴</option><option value="ignored">已忽略</option><option value="sent">已自动外发</option><option value="all">全部</option></select></div></div>
+<div id="paste_autosend_box" style="margin:10px 0"></div>
+<button class="btn alt" id="paste_refresh">刷新待粘贴</button> <span id="paste_counts" class="tip"></span>
+<div id="paste_list" style="margin-top:12px">加载中…</div></div></section>
 
 <section id="tab-kb" class="hidden">
 <div class="card"><h2>公司知识库（上限 100 个公司）</h2>
@@ -786,8 +800,8 @@ window.__dbReload=load;
 <p class="tip">术语表优先级最高：回复生成与查词都以此处译法为准。自动生成会扫描知识库文本，把词典中有英译的中文词补进来（管理员可再删改）。</p></div></section>
 
 <section id="tab-models" class="hidden">
-<div class="card"><h2>当前回复大脑（二选一）</h2><div class="brainbar"></div>
-<p class="tip">回复大脑在大模型与智能体之间二选一：选大模型时按下方主备链生成；选智能体时优先走「Agent智能体」页的当前智能体，失败自动回退大模型链。FAQ 精确命中与词典查词始终直答。</p></div>
+<div class="card"><h2>生成方式（大模型自动回复 / 智能体生成）</h2><div class="brainbar"></div>
+<p class="tip">大模型负责自动回复客户；Agent智能体只负责被调用生成结果。智能体生成结果默认进入待粘贴，由员工复制粘贴到对应店铺；公司开启「智能体自动外发」后，客户会话中的智能体结果才经连接器发送并留记录。FAQ 精确命中与词典查词始终直答。</p></div>
 <div class="card"><h2>大模型 · 提供方节点</h2><div id="providers-models"></div>
 <button class="btn alt" id="addprovider">+ 新增自定义大模型</button>
 <label>主备切换链（逗号分隔 id，靠前优先）</label><input id="order">
@@ -800,12 +814,28 @@ window.__dbReload=load;
 <div class="card"><h2>用量统计（大模型+智能体）</h2><div id="usage">加载中…</div></div></section>
 
 <section id="tab-agents" class="hidden">
-<div class="card"><h2>当前回复大脑（二选一）</h2><div class="brainbar"></div>
-<label>当前智能体（选智能体作大脑时生效）</label><select id="agent_current"></select>
+<div class="card"><h2>生成方式（大模型自动回复 / 智能体生成）</h2><div class="brainbar"></div>
+<label>当前智能体（智能体生成时生效）</label><select id="agent_current"></select>
 <button class="btn" id="saveagentbrain">保存智能体设置</button>
-<p class="tip">选「智能体」作大脑时，生成环节优先走当前智能体（带知识库上下文），失败自动回退「大模型」页的主备链；选「大模型」时智能体仅在全部大模型失败时兜底。</p></div>
+<p class="tip">智能体负责调用生成，员工复制粘贴到对应店铺，智能体不参与回复。选「智能体生成」时，客户问题优先交给当前智能体生成（带知识库上下文），生成失败才回退大模型自动回复；选「大模型自动回复」时智能体不会进入客户自动回复链，只能手动调用生成。</p></div>
+<div class="card"><h2>智能体自动外发开关（按公司）</h2>
+<div class="row"><div><label>公司</label><select id="autosend_company"></select></div>
+<div><label>当前状态</label><div id="autosend_status" style="padding-top:8px">加载中…</div></div></div>
+<label><input type="checkbox" id="autosend_on" style="width:auto"> 开启该公司智能体自动外发</label>
+<button class="btn" id="saveautosend">保存自动外发开关</button>
+<p class="tip">默认关闭。关闭：智能体结果进待粘贴，员工复制粘贴到对应店铺，连接器不会发送智能体原文。开启：客户会话中的智能体结果直接经连接器自动发送到对应店铺/客户会话，并在待粘贴页留「已自动外发」记录；连接器发送失败会自动回落为待粘贴。</p></div>
+<div class="card"><h2>调用智能体生成（存入待粘贴）</h2>
+<div class="row"><div><label>智能体</label><select id="invoke_agent"></select></div>
+<div><label>公司</label><select id="invoke_company"></select></div>
+<div><label>店铺</label><input id="invoke_shop" placeholder="默认公司名"></div>
+<div><label>平台</label><select id="invoke_platform"><option>淘宝</option><option>京东</option><option>拼多多</option><option>抖音</option><option>快手</option><option>视频号</option><option>微信客服</option><option>支付宝</option><option>其他</option></select></div></div>
+<label>客户问题</label><textarea id="invoke_q" placeholder="粘贴客户问题，调用智能体生成待粘贴结果"></textarea>
+<label>背景补充（可选）</label><input id="invoke_ctx" placeholder="如：订单已发货，单号 SF123">
+<button class="btn" id="invoke_gen">调用生成并存入待粘贴</button>
+<div id="invoke_out" style="margin-top:12px"></div>
+<p class="tip">手动调用生成始终先存入待粘贴，员工确认后再复制到对应店铺；这与客户会话的自动外发开关分开，避免误发。</p></div>
 <div class="card"><h2>Agent智能体 · 智能体节点</h2><div id="providers-agents"></div>
-<p class="tip">可接入：OpenClaw（本地网关）/ WorkBuddy（腾讯）/ Codex（OpenAI）/ 豆包 Agent（火山方舟）/ 谷歌 Gemini / Hermes Agent / 通用 Agent Webhook。每张卡可测连接、启用、设为当前智能体。大模型在左侧「大模型」按钮里单独配置。</p></div><div class="card"><h2>Agent智能体 · 接入指南</h2>
+<p class="tip">可接入：OpenClaw（本地网关）/ WorkBuddy（腾讯）/ Codex（OpenAI）/ 豆包 Agent（火山方舟）/ 谷歌 Gemini / Hermes Agent / 通用 Agent Webhook。每张卡可测连接、调用生成、启用、设为当前智能体。大模型在左侧「大模型」按钮里单独配置，两者不混用。</p></div><div class="card"><h2>Agent智能体 · 接入指南</h2>
 <p class="tip"><b>OpenClaw</b>：先启动 OpenClaw 网关并开启 OpenAI 兼容接口，地址默认 http://127.0.0.1:18789/v1；网关开了鉴权才填 Token（API Key 处），没开留空。<br>
 <b>WorkBuddy</b>：按腾讯 WorkBuddy 平台控制台给出的兼容接口地址、Key、模型名填写；若平台给的不是兼容接口，改用通用 Agent Webhook。<br>
 <b>Codex</b>：填 OpenAI API Key（platform.openai.com 生成，ChatGPT 订阅不等于 API 额度），模型预填 gpt-5-codex，可按账号可用模型改。<br>
@@ -850,6 +880,7 @@ window.__dbReload=load;
 <label><input type="checkbox" id="ev_new" style="width:auto"> 新消息到达</label>
 <label><input type="checkbox" id="ev_handoff" style="width:auto"> 需要转人工</label>
 <label><input type="checkbox" id="ev_sent" style="width:auto"> 回复已发送</label>
+<label><input type="checkbox" id="ev_paste" style="width:auto"> 智能体待粘贴已生成</label>
 <button class="btn" id="saveevents">保存事件设置</button></div>
 <div class="card"><h2>外部 MCP 工具（系统调用工具辅助回复）</h2>
 <p class="tip">JSON 数组：[{"name":"查订单","url":"http://127.0.0.1:9100/mcp","tool":"query_order","keywords":["订单","物流"]}]，问题命中关键词时调用并把结果注入上下文。</p>
@@ -1011,15 +1042,15 @@ $("presence").onchange=async()=>{await api("/api/admin/presence",{status:$("pres
 document.querySelectorAll("#menu button").forEach(b=>b.onclick=(e)=>{
   if(b.id==="menuStyle"){e.stopPropagation();markThemeSeen();const p=$("stylePanel");p.classList.remove("hidden");$("styleBtn").setAttribute("aria-expanded","true");return;}
   document.querySelectorAll("#menu button").forEach(x=>x.classList.remove("on"));b.classList.add("on");
-  ["dash","chat","semi","queue","kb","dict","models","agents","connectors","agent","users","settings","logs"].forEach(t=>$("tab-"+t).classList.toggle("hidden",t!==b.dataset.tab));
+  ["dash","chat","semi","queue","paste","kb","dict","models","agents","connectors","agent","users","settings","logs"].forEach(t=>$("tab-"+t).classList.toggle("hidden",t!==b.dataset.tab));
   const t=b.dataset.tab;
-  if(t==="dash")loadDash(); if(t==="queue")loadQueue(); if(t==="kb"){loadCompanies().then(()=>loadFolders(CUR_FOLDER)).then(loadKB);} if(t==="dict")loadDict(); if(t==="models")loadUsage();
+  if(t==="dash")loadDash(); if(t==="queue")loadQueue(); if(t==="paste")loadPaste(); if(t==="kb"){loadCompanies().then(()=>loadFolders(CUR_FOLDER)).then(loadKB);} if(t==="dict")loadDict(); if(t==="models")loadUsage();
   if(t==="logs"){loadLogs();loadAudit();} if(t==="users")loadUsers(); if(t==="agent")loadAgent(); if(t==="connectors")loadConn();
 });
 function counter(el,val,suffix){const t0=performance.now(),dur=700;function step(t){const p=Math.min(1,(t-t0)/dur);el.textContent=Math.round(val*p)+(suffix||"");if(p<1)requestAnimationFrame(step);}requestAnimationFrame(step);}
 async function loadDash(){
   const s=await api("/api/admin/stats");
-  const cards=[["今日会话",s.today_chats,""],["自动回复率",s.auto_rate,"%"],["今日转人工",s.handoffs_today,""],["待人工",s.pending_handoffs,""],["平均响应",s.avg_latency_ms,"ms"],["知识库片段",s.kb.chunk_count,""]];
+  const cards=[["今日会话",s.today_chats,""],["自动回复率",s.auto_rate,"%"],["今日转人工",s.handoffs_today,""],["待人工",s.pending_handoffs,""],["待粘贴",(s.paste_counts||{}).pending||s.paste_pending||0,""],["平均响应",s.avg_latency_ms,"ms"],["知识库片段",s.kb.chunk_count,""]];
   $("statgrid").innerHTML=cards.map((c,i)=>`<div class="stat"><div class="num" id="st${i}">0</div><div class="lbl">${c[0]}</div></div>`).join("");
   cards.forEach((c,i)=>counter($("st"+i),c[1],c[2]));
   const tr=s.trend||[];const max=Math.max(1,...tr.map(x=>x.count));
@@ -1030,40 +1061,114 @@ async function loadDash(){
    s.employees.map(e=>`<tr><td>${e.username}（${e.role==="admin"?"管理员":"员工"}）</td><td><span class="dot ${e.status==="online"?"on":e.status==="busy"?"busy":"off"}"></span>${e.status}</td><td>${e.handled}</td><td>${e.pending}</td><td>${e.avg_response_s}s</td></tr>`).join("")+"</table>";
   const pb=$("pendingBadge"); if(s.pending_handoffs>0){pb.classList.remove("hidden");pb.textContent="待人工 "+s.pending_handoffs;}else pb.classList.add("hidden");
   $("qcount").textContent=s.pending_handoffs||"";
+  $("pcount").textContent=((s.paste_counts||{}).pending||s.paste_pending||"");
   $("health").textContent="知识库 "+s.kb.documents.length+" 篇 / "+s.kb.chunk_count+" 片段 / FAQ "+s.kb.faq_count+" 条";
   const comps=(s.companies||[]).slice().sort((a,b)=>b.today_chats-a.today_chats);
-  $("dashcompanies").innerHTML="<p class='tip'>共 "+(s.company_count||comps.length)+" 个公司（上限 100）</p><table><tr><th>公司</th><th>今日会话</th><th>待人工</th><th>文档</th><th>FAQ</th><th>文件夹</th></tr>"+
-   comps.map(c=>`<tr><td>${c.name}${c.enabled?"":"（已停用）"}</td><td>${c.today_chats}</td><td>${c.pending_handoffs}</td><td>${c.doc_count}</td><td>${c.faq_count}</td><td>${c.folder_count}</td></tr>`).join("")+"</table>";
+  $("dashcompanies").innerHTML="<p class='tip'>共 "+(s.company_count||comps.length)+" 个公司（上限 100）</p><table><tr><th>公司</th><th>今日会话</th><th>待人工</th><th>待粘贴</th><th>智能体自动外发</th><th>文档</th><th>FAQ</th><th>文件夹</th></tr>"+
+   comps.map(c=>`<tr><td>${c.name}${c.enabled?"":"（已停用）"}</td><td>${c.today_chats}</td><td>${c.pending_handoffs}</td><td>${c.paste_pending||0}</td><td>${(s.agent_auto_send_by_company||{})[c.id]?"开":"关"}</td><td>${c.doc_count}</td><td>${c.faq_count}</td><td>${c.folder_count}</td></tr>`).join("")+"</table>";
 }
 async function loadQueue(){
   const d=await api("/api/admin/handoffs");
   const pend=d.items.filter(i=>i.status==="pending"), done=d.items.filter(i=>i.status==="done").slice(0,10);
-  const row=i=>`<tr><td>${i.time}</td><td>${i.company_name||i.company_id||""}</td><td>${i.channel}</td><td>${i.question}</td><td>${i.assignee||"未分配"}</td>
-   <td>${i.status==="pending"?`<button class="btn small" onclick="claim('${i.id}')">接单</button> <button class="btn alt small" onclick="handleH('${i.id}')">回复并完成</button>`:"已完成 "+(i.manual_reply?"· "+i.manual_reply.slice(0,40):"")}</td></tr>`;
+  const row=i=>{const pastes=(i.paste_items||[]).filter(p=>p.status==="pending");const pasteBtn=pastes.length?` <span class="badge warn">待粘贴 ${pastes.length}</span> <button class="btn alt small" onclick="copyText(document.getElementById('qpaste-${pastes[0].id}').value,'已复制全文，去对应店铺粘贴')">复制智能体结果</button><textarea id="qpaste-${pastes[0].id}" class="hidden">${esc(pastes[0].result||"")}</textarea><button class="btn alt small" onclick="markPaste('${pastes[0].id}','done')">标记已粘贴</button>`:"";
+   return `<tr><td>${i.time}</td><td>${i.company_name||i.company_id||""}</td><td>${i.channel}</td><td>${esc(i.question||"")}${pasteBtn}</td><td>${i.assignee||"未分配"}</td>
+   <td>${i.status==="pending"?`<button class="btn small" onclick="claim('${i.id}')">接单</button> <button class="btn alt small" onclick="handleH('${i.id}')">回复并完成</button>`:"已完成 "+(i.manual_reply?"· "+esc(i.manual_reply.slice(0,40)):"")}</td></tr>`;};
   $("queue").innerHTML="<table><tr><th>时间</th><th>公司</th><th>渠道</th><th>客户问题</th><th>接待人</th><th>操作</th></tr>"+
    pend.map(row).join("")+"</table>"+(done.length?"<h2 style='margin-top:16px'>最近已处理</h2><table>"+done.map(row).join("")+"</table>":"");
 }
 async function claim(id){const r=await api("/api/admin/handoffs/claim",{id});alert(r.ok?"已接单":"失败");loadQueue();loadDash();}
 async function handleH(id){const reply=prompt("输入人工回复（将通过原渠道发送，留空仅标记完成）");if(reply===null)return;
   const r=await api("/api/admin/handoffs/handle",{id,reply});alert(r.ok?"已处理":"失败");loadQueue();loadDash();}
+async function copyText(text,msg){
+  try{await navigator.clipboard.writeText(text);alert(msg||"已复制全文");}
+  catch(e){const ta=document.createElement("textarea");ta.value=text;document.body.appendChild(ta);ta.select();document.execCommand("copy");ta.remove();alert(msg||"已复制全文");}
+}
+function agentAutoSendFor(cid){const ag=(CFG&&CFG.agent)||{};const map=ag.auto_send_by_company||{};return Object.prototype.hasOwnProperty.call(map,cid)?!!map[cid]:!!ag.auto_send_default;}
+function renderAutoSendBoxes(){
+  const admin=ME&&ME.role==="admin";
+  const cid=($("paste_company")&&$("paste_company").value)||CUR_COMPANY||"default";
+  const on=agentAutoSendFor(cid);
+  const cname=(COMPANIES.find(c=>c.id===cid)||{}).name||cid;
+  const html=`<span class="badge ${on?"warn":"ok"}">${esc(cname)} 智能体自动外发：${on?"已开启（经连接器发送并留记录）":"已关闭（结果进待粘贴）"}</span> ${admin?`<button class="btn ${on?"danger":"alt"} small" onclick="toggleAutoSend('${cid}',${on?"false":"true"})">${on?"关闭自动外发":"开启自动外发"}</button>`:""}`;
+  if($("paste_autosend_box"))$("paste_autosend_box").innerHTML=html;
+  if($("autosend_status")){$("autosend_status").innerHTML=`<span class="badge ${on?"warn":"ok"}">${on?"已开启":"已关闭"}</span>`;$("autosend_on").checked=on;$("autosend_on").disabled=!admin;$("saveautosend").disabled=!admin;}
+}
+async function toggleAutoSend(cid,enabled){const r=await api("/api/admin/agents/autosend",{company_id:cid,enabled});if(r.ok){await loadConfig();await loadCompanies();renderAutoSendBoxes();alert(enabled?"已开启该公司智能体自动外发":"已关闭，智能体结果将进待粘贴");loadPaste();loadDash();}else alert(r.error||"保存失败");}
+async function loadPaste(){
+  await loadCompanies();
+  const cid=$("paste_company").value||CUR_COMPANY;
+  const qs=new URLSearchParams({company_id:cid,shop:$("paste_shop_filter").value||"",platform:$("paste_platform_filter").value||"",status:$("paste_status_filter").value||"pending"});
+  const d=await api("/api/admin/paste?"+qs.toString());
+  if(!d.ok){$("paste_list").innerHTML="<p class='tip'>"+esc(d.error||"加载失败")+"</p>";return;}
+  const c=d.counts||{};$("paste_counts").textContent=`待粘贴 ${c.pending||0} · 已粘贴 ${c.done||0} · 已忽略 ${c.ignored||0} · 已自动外发 ${c.sent||0}`;
+  $("pcount").textContent=c.pending||"";
+  renderAutoSendBoxes();
+  const items=d.items||[];
+  if(!items.length){$("paste_list").innerHTML="<p class='tip'>当前筛选下没有记录。</p>";return;}
+  $("paste_list").innerHTML=items.map(it=>`<div class="card" style="margin:10px 0">
+    <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><b>${esc(it.shop||it.company_name||"")}</b><span class="badge">${esc(it.platform||it.channel||"")}</span><span class="badge ${it.status==="pending"?"warn":it.status==="sent"?"ok":""}">${esc(it.status_label||it.status)}</span><span class="tip">${esc(it.time||"")}</span>${it.agent_name?`<span class="badge ok">智能体 · ${esc(it.agent_name)}</span>`:""}${it.auto_sent?'<span class="badge warn">已自动外发</span>':""}</div>
+    <div class="tip" style="margin-top:8px">客户问题</div><div class="msg me" style="max-width:100%">${esc(it.question||"")}</div>
+    <div class="tip" style="margin-top:8px">${it.status==="sent"?"发送记录（已外发内容）":"智能体结果（复制后粘贴到对应店铺）"}</div>
+    <textarea id="paste_text_${it.id}" style="min-height:110px">${esc(it.result||it.copy_text||"")}</textarea>
+    ${it.send_error?`<p class="tip">自动外发失败已回落待粘贴：${esc(it.send_error)}</p>`:""}
+    <div style="margin-top:8px"><button class="btn small" onclick="copyPaste('${it.id}')">一键复制全文</button>
+    ${it.status==="pending"?`<button class="btn alt small" onclick="markPaste('${it.id}','done')">标记已粘贴</button><button class="btn danger small" onclick="markPaste('${it.id}','ignore')">忽略</button>`:""}
+    <span class="tip">${it.handled_by?("处理人："+esc(it.handled_by)+" "+esc(it.handled_at||"")):""}</span></div></div>`).join("");
+}
+async function copyPaste(id){const el=$("paste_text_"+id);await copyText(el?el.value:"","已复制全文，去对应店铺粘贴");}
+async function markPaste(id,action){const r=await api("/api/admin/paste/"+action,{id});if(r.ok){alert(action==="done"?"已标记已粘贴":"已忽略");loadPaste();loadQueue();loadDash();}else alert(r.error||"操作失败");}
+$("paste_refresh").onclick=loadPaste;
+["paste_company","paste_platform_filter","paste_status_filter"].forEach(id=>{const el=$(id);if(el)el.onchange=()=>{if(id==="paste_company"){CUR_COMPANY=el.value;if($("autosend_company"))$("autosend_company").value=el.value;}loadPaste();};});
+$("paste_shop_filter").addEventListener("input",()=>{clearTimeout(window.__pasteFilterTimer);window.__pasteFilterTimer=setTimeout(loadPaste,350);});
+$("saveautosend").onclick=async()=>{const cid=$("autosend_company").value||CUR_COMPANY;await toggleAutoSend(cid,$("autosend_on").checked);};
+$("autosend_company").onchange=()=>{CUR_COMPANY=$("autosend_company").value;if($("paste_company"))$("paste_company").value=CUR_COMPANY;renderAutoSendBoxes();};
+async function invokeAgent(agentId){
+  if(agentId)$("invoke_agent").value=agentId;
+  const q=$("invoke_q").value.trim();if(!q){$("invoke_q").focus();alert("先粘贴客户问题，再调用生成");return;}
+  const r=await api("/api/admin/agents/generate",{agent_id:$("invoke_agent").value,company_id:$("invoke_company").value||CUR_COMPANY,shop:$("invoke_shop").value,platform:$("invoke_platform").value,question:q,context_note:$("invoke_ctx").value});
+  if(!r.ok){$("invoke_out").innerHTML="<p class='tip'>"+esc(r.error||"生成失败")+"</p>";return;}
+  const it=r.paste_item||r.item;
+  $("invoke_out").innerHTML=`<div class="card" style="margin:0"><span class="badge warn">已存入待粘贴</span><textarea id="invoke_result_text" style="min-height:110px;margin-top:8px">${esc(it.result||r.agent_result||"")}</textarea><button class="btn small" onclick="copyText(document.getElementById('invoke_result_text').value,'已复制全文，去对应店铺粘贴')">复制全文</button><button class="btn alt small" onclick="document.querySelector('[data-tab=paste]').click()">去待粘贴页</button></div>`;
+  loadDash();
+}
+$("invoke_gen").onclick=()=>invokeAgent();
 function addMsg(text,who,meta,box){const d=document.createElement("div");d.className="msg "+who;d.textContent=text;box.appendChild(d);
   if(meta){const m=document.createElement("div");m.className="meta";m.innerHTML=meta;box.appendChild(m);}box.scrollTop=1e9;}
-function metaHtml(r){let m='<span class="badge">'+r.mode+"</span>"+(r.provider?'<span class="badge ok">'+r.provider+" · "+r.model_used+"</span>":"")+(r.handoff?'<span class="badge warn">转人工</span>':"")+" "+r.latency_ms+"ms";
-  if(r.sources&&r.sources.length)m+=r.sources.map(s=>'<div class="src">来源：'+s.doc+" 第"+(s.idx+1)+"段（相关度 "+s.score+"）<br>"+s.text.slice(0,160)+"</div>").join("");return m;}
+function metaHtml(r){let m='<span class="badge">'+esc(r.mode||"")+"</span>"+(r.source_label?'<span class="badge ok">'+esc(r.source_label)+"</span>":"")+(r.provider?'<span class="badge ok">'+esc(r.provider)+" · "+esc(r.model_used||"")+"</span>":"")+(r.paste_required?'<span class="badge warn">待粘贴（未外发）</span>':"")+(r.delivery==="agent_auto_send"?'<span class="badge warn">智能体自动外发</span>':"")+(r.handoff?'<span class="badge warn">转人工</span>':"")+" "+(r.latency_ms||0)+"ms";
+  if(r.sources&&r.sources.length)m+=r.sources.map(s=>'<div class="src">来源：'+esc(s.doc)+" 第"+(s.idx+1)+"段（相关度 "+s.score+"）<br>"+esc((s.text||"").slice(0,160))+"</div>").join("");return m;}
+function addPasteMsg(r){
+  const box=$("chatbox");const item=r.paste_item||{};const text=item.result||r.agent_result||r.suggestion||"";
+  const d=document.createElement("div");d.className="card";d.style.margin="8px 0";
+  d.innerHTML=`<span class="badge warn">智能体已生成待粘贴结果（未发送给客户）</span><p class="tip">客户只收到等待语；请复制下方全文粘贴到对应店铺：${esc(item.shop||r.shop||"")} · ${esc(item.platform||r.platform||"")}</p><textarea style="min-height:100px">${esc(text)}</textarea><div style="margin-top:8px"><button class="btn small">复制全文</button><button class="btn alt small">去待粘贴页</button></div>`;
+  d.querySelectorAll("button")[0].onclick=()=>copyText(d.querySelector("textarea").value,"已复制全文，去对应店铺粘贴");
+  d.querySelectorAll("button")[1].onclick=()=>document.querySelector('[data-tab="paste"]').click();
+  box.appendChild(d);const m=document.createElement("div");m.className="meta";m.innerHTML=metaHtml(r);box.appendChild(m);box.scrollTop=1e9;
+}
 async function send(){const q=$("q").value.trim();if(!q)return;$("q").value="";addMsg(q,"me",null,$("chatbox"));
-  const body={message:q,session_id:"admin-test",channel:"admin",company_id:$("chat_company").value||CUR_COMPANY};
+  const body={message:q,session_id:"admin-test",channel:"admin",company_id:$("chat_company").value||CUR_COMPANY,shop:$("chat_shop").value,platform:$("chat_platform").value};
   const scope=$("chat_scope").value;
   if(scope!=="all"){body.folder_id=CUR_FOLDER;body.include_subtree=scope==="subtree";}
   const r=await api("/api/chat",body);
-  addMsg(r.reply||r.error||"","ai",metaHtml(r),$("chatbox"));}
+  if(r.paste_required){addMsg(r.reply||"","ai",null,$("chatbox"));addPasteMsg(r);loadDash();}
+  else addMsg(r.reply||r.error||"","ai",metaHtml(r),$("chatbox"));}
 $("send").onclick=send;$("q").addEventListener("keydown",e=>{if(e.key==="Enter")send();});
+let SEMI_LAST=null;
 $("semi_gen").onclick=async()=>{
   const q=$("semi_q").value.trim();if(!q)return alert("先粘贴买家问题");
-  const ctx=$("semi_ctx").value.trim();
-  const r=await api("/api/chat",{message:(ctx?"（背景："+ctx+"）":"")+q,session_id:"semi-"+$("semi_platform").value,channel:"semi-auto",company_id:$("semi_company").value||CUR_COMPANY});
-  $("semi_out").innerHTML=`<div class="card" style="margin:0"><div class="msg ai" id="semi_reply">${r.reply||""}</div>${metaHtml(r)}
-   <button class="btn" onclick="navigator.clipboard.writeText(document.getElementById('semi_reply').textContent).then(()=>alert('已复制，去平台粘贴发送'))">复制回复</button></div>`;
+  const r=await api("/api/admin/suggest",{question:q,context_note:$("semi_ctx").value.trim(),session_id:"semi-"+$("semi_platform").value,channel:"semi-auto",company_id:$("semi_company").value||CUR_COMPANY,shop:$("semi_shop").value,platform:$("semi_platform").value});
+  if(!r.ok){$("semi_out").innerHTML="<p class='tip'>"+esc(r.error||"生成失败")+"</p>";return;}
+  SEMI_LAST={question:q,result:r.suggestion||"",company_id:r.company_id,shop:$("semi_shop").value,platform:$("semi_platform").value,context_note:$("semi_ctx").value.trim(),agent_id:r.agent||"",source_label:r.source_label||"",sources:r.sources||[],mode:r.mode||""};
+  const label=r.paste_required?"智能体生成结果（待粘贴，不会自动发送）":"推荐回复（可编辑后复制）";
+  $("semi_out").innerHTML=`<div class="card" style="margin:0"><span class="badge ${r.paste_required?"warn":"ok"}">${label}</span><textarea id="semi_reply" style="min-height:120px;margin-top:8px">${esc(r.suggestion||"")}</textarea>${metaHtml(r)}
+   <div style="margin-top:8px"><button class="btn" onclick="copyText(document.getElementById('semi_reply').value,'已复制，去平台粘贴发送')">复制回复</button>
+   <button class="btn alt" onclick="saveSemiPaste()">存入待粘贴</button></div></div>`;
 };
+async function saveSemiPaste(){
+  if(!SEMI_LAST)return alert("先生成推荐回复");
+  const text=$("semi_reply").value.trim();if(!text)return alert("回复为空");
+  const r=await api("/api/admin/paste/create",{question:SEMI_LAST.question,result:text,company_id:$("semi_company").value||SEMI_LAST.company_id,shop:$("semi_shop").value,platform:$("semi_platform").value,channel:"semi-auto",context_note:SEMI_LAST.context_note,agent_id:SEMI_LAST.agent_id,source_label:SEMI_LAST.source_label,sources:SEMI_LAST.sources,source_type:SEMI_LAST.agent_id?"agent":"suggest"});
+  if(r.ok){alert("已存入待粘贴");loadDash();}else alert(r.error||"存入失败");
+}
 async function loadCompanies(){
   const d=await api("/api/admin/companies"); COMPANIES=d.companies||[];
   if(!COMPANIES.find(c=>c.id===CUR_COMPANY)) CUR_COMPANY=(COMPANIES[0]||{}).id||"default";
@@ -1075,8 +1180,12 @@ async function loadCompanies(){
    </div>`).join("")||"<p class='tip'>暂无公司</p>";
   $("company_limit").textContent="公司 "+COMPANIES.length+"/100";
   const opts=COMPANIES.map(c=>`<option value="${c.id}">${c.name}</option>`).join("");
-  ["chat_company","semi_company","gl_company","wx_company","wh_company"].forEach(id=>{const el=$(id);if(el){const v=el.value;el.innerHTML=opts;el.value=v||CUR_COMPANY;}});
+  ["chat_company","semi_company","gl_company","wx_company","wh_company","paste_company","autosend_company","invoke_company"].forEach(id=>{const el=$(id);if(el){const v=el.value;el.innerHTML=opts;el.value=v||CUR_COMPANY;}});
   $("chat_company").value=CUR_COMPANY; $("semi_company").value=CUR_COMPANY;
+  if($("paste_company"))$("paste_company").value=CUR_COMPANY;
+  if($("autosend_company"))$("autosend_company").value=CUR_COMPANY;
+  if($("invoke_company"))$("invoke_company").value=CUR_COMPANY;
+  if(typeof renderAutoSendBoxes==="function")renderAutoSendBoxes();
 }
 async function selectCompany(cid){CUR_COMPANY=cid;CUR_FOLDER="";FOLDER_CACHE={};await loadCompanies();await loadFolders("");await loadKB();}
 $("nc_add").onclick=async()=>{const r=await api("/api/admin/companies",{action:"create",name:$("nc_name").value,note:$("nc_note").value});
@@ -1192,7 +1301,7 @@ function providerCard(p,i){
    <div><label>API Key ${p.api_key_set?"（已保存，留空不改）":""}</label><input id="k-${i}" type="password" placeholder="${p.api_key||"填入 Key"}"></div></div>
    <label><input type="checkbox" id="e-${i}" ${p.enabled?"checked":""} style="width:auto"> 启用</label>
    <button class="btn alt small" onclick="testProvider(${i})">测连接</button>
-   ${isAgentP(p)?`<button class="btn alt small" onclick="setCurrentAgent(${i})">设为当前智能体</button>`:""}
+   ${isAgentP(p)?`<button class="btn alt small" onclick="setCurrentAgent(${i})">设为当前智能体</button><button class="btn small" onclick="focusInvoke('${p.id}')">调用生成</button>`:""}
    <button class="btn danger small" onclick="delProvider(${i})">删除</button></div>`;}
 function renderProviders(){
   const idx=CFG.providers.map((p,i)=>i);
@@ -1200,7 +1309,8 @@ function renderProviders(){
   $("providers-models").innerHTML=idx.filter(i=>!isAgentP(CFG.providers[i])).map(i=>providerCard(CFG.providers[i],i)).join("");
   const ag=CFG.agent||{brain_mode:false,current_agent_id:""};
   $("agent_current").innerHTML='<option value="">（未设置）</option>'+CFG.providers.filter(isAgentP).map(p=>`<option value="${p.id}" ${p.id===ag.current_agent_id?"selected":""}>${p.name}</option>`).join("");
-  renderBrainBars();
+  if($("invoke_agent"))$("invoke_agent").innerHTML=CFG.providers.filter(isAgentP).map(p=>`<option value="${p.id}" ${p.id===ag.current_agent_id?"selected":""}>${p.name}</option>`).join("");
+  renderBrainBars(); if(typeof renderAutoSendBoxes==="function")renderAutoSendBoxes();
   $("order").value=(CFG.fallback_order||[]).join(",");
   $("emb_on").checked=!!CFG.embedding.enabled;$("emb_pid").value=CFG.embedding.provider_id;$("emb_model").value=CFG.embedding.model;
 }
@@ -1210,30 +1320,31 @@ function effectiveBrain(){const ag=CFG.agent||{};const cur=CFG.providers.find(p=
   const byId={};CFG.providers.forEach(p=>byId[p.id]=p);
   const chain=(CFG.fallback_order||[]).map(id=>byId[id]).filter(p=>p&&!isAgentP(p)).concat(CFG.providers.filter(p=>!isAgentP(p)));
   const m=chain.find(usableP);if(m)return{kind:"model",name:m.name};
-  if(cur&&usableP(cur))return{kind:"agent",name:cur.name};
-  const anyA=CFG.providers.filter(isAgentP).find(usableP);if(anyA)return{kind:"agent",name:anyA.name};
   return null;}
-function renderBrainBars(){const ag=CFG.agent||{};const eff=effectiveBrain();const brain=ag.brain_mode?"agent":"model";
+function renderBrainBars(){const ag=CFG.agent||{};const eff=effectiveBrain();const brain=ag.brain_mode?"agent":"model";const auto=agentAutoSendFor(CUR_COMPANY||"default");
+  const effLabel=eff?(eff.kind==="agent"?("智能体生成（"+(auto?"自动外发":"待粘贴")+"）· "+eff.name):("大模型自动回复 · "+eff.name)):"无可用生成（知识库模式；智能体可手动调用）";
   const html='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:6px 0">'
-   +'<span class="badge '+(eff?"ok":"warn")+'">当前生效：'+(eff?(eff.kind==="agent"?"智能体 · ":"大模型 · ")+eff.name:"无可用大脑（知识库模式）")+'</span>'
-   +'<button class="btn '+(brain==="model"?"":"alt")+' small" onclick="setBrain(\'model\')">大模型作大脑</button>'
-   +'<button class="btn '+(brain==="agent"?"":"alt")+' small" onclick="setBrain(\'agent\')">智能体作大脑</button></div>';
+   +'<span class="badge '+(eff?"ok":"warn")+'">当前生效：'+esc(effLabel)+'</span>'
+   +'<button class="btn '+(brain==="model"?"":"alt")+' small" onclick="setBrain(\'model\')">大模型自动回复</button>'
+   +'<button class="btn '+(brain==="agent"?"":"alt")+' small" onclick="setBrain(\'agent\')">智能体生成</button>'
+   +'<span class="badge '+(auto?"warn":"ok")+'">当前公司自动外发：'+(auto?"开":"关")+'</span></div>';
   document.querySelectorAll(".brainbar").forEach(el=>el.innerHTML=html);}
 async function setBrain(mode){collectProviders();await api("/api/admin/config",CFG);
   const aid=$("agent_current").value||(CFG.agent&&CFG.agent.current_agent_id)||"";
-  if(mode==="agent"&&!aid){alert("先在「Agent智能体」页选一个当前智能体，再选智能体作大脑");return;}
+  if(mode==="agent"&&!aid){alert("先在「Agent智能体」页选一个当前智能体，再选智能体生成");return;}
   const r=await api("/api/admin/agent",{agent:{current_agent_id:aid,brain_mode:mode==="agent"}});
-  if(r.ok){CFG.agent=r.agent;alert(mode==="agent"?"已切换：智能体作大脑":"已切换：大模型作大脑");loadConfig();loadDash();}else alert(r.error||"切换失败");}
+  if(r.ok){CFG.agent=r.agent;alert(mode==="agent"?"已切换：智能体生成（按公司开关待粘贴/自动外发）":"已切换：大模型自动回复");loadConfig();loadDash();}else alert(r.error||"切换失败");}
 async function setCurrentAgent(i){collectProviders();const p=CFG.providers[i];p.enabled=true;
   const r=await api("/api/admin/agent",{agent:{current_agent_id:p.id,brain_mode:!!(CFG.agent&&CFG.agent.brain_mode)}});
   if(r.ok){CFG.agent=r.agent;alert("已设为当前智能体："+p.name);loadConfig();}else alert(r.error||"设置失败");}
+function focusInvoke(agentId){if($("invoke_agent"))$("invoke_agent").value=agentId;$("invoke_q").focus();$("invoke_q").scrollIntoView({behavior:"smooth",block:"center"});}
 $("saveagentbrain").onclick=async()=>{collectProviders();await api("/api/admin/config",CFG);
   const r=await api("/api/admin/agent",{agent:{current_agent_id:$("agent_current").value,brain_mode:!!(CFG.agent&&CFG.agent.brain_mode)}});
   if(r.ok){CFG.agent=r.agent;alert("智能体设置已保存");loadConfig();loadDash();}else alert(r.error||"保存失败");};
 async function testProvider(i){const p=CFG.providers[i];$("st-"+p.id).textContent="测试中…";
   const r=await api("/api/admin/provider/test",{id:p.id,base_url:$("b-"+i).value,model:$("m-"+i).value,api_key:$("k-"+i).value||p.api_key,type:p.type});
   $("st-"+p.id).innerHTML=r.ok?'<span class="badge ok">正常 '+r.latency_ms+'ms</span>':'<span class="badge err">失败：'+(r.error||"")+"</span>";}
-function collectProviders(){CFG.providers.forEach((p,i)=>{p.base_url=$("b-"+i).value;p.model=$("m-"+i).value;const k=$("k-"+i).value;if(k)p.api_key=k;p.enabled=$("e-"+i).checked;});CFG.fallback_order=$("order").value.split(",").map(s=>s.trim()).filter(Boolean);CFG.agent={current_agent_id:$("agent_current").value,brain_mode:!!(CFG.agent&&CFG.agent.brain_mode)};}
+function collectProviders(){CFG.providers.forEach((p,i)=>{p.base_url=$("b-"+i).value;p.model=$("m-"+i).value;const k=$("k-"+i).value;if(k)p.api_key=k;p.enabled=$("e-"+i).checked;});CFG.fallback_order=$("order").value.split(",").map(s=>s.trim()).filter(Boolean);const oldAg=CFG.agent||{};CFG.agent={...oldAg,current_agent_id:$("agent_current").value,brain_mode:!!oldAg.brain_mode};}
 function delProvider(i){collectProviders();CFG.providers.splice(i,1);renderProviders();}
 $("addprovider").onclick=()=>{collectProviders();const id="custom"+Date.now();
   CFG.providers.push({id,kind:"model",name:"自定义提供方",base_url:"https://",model:"",models:[],type:"openai",need_key:true,key_url:"",note:"",api_key:"",enabled:true});renderProviders();};
@@ -1257,13 +1368,13 @@ async function loadAgent(){const d=await api("/api/admin/agent");
   $("apikeys").innerHTML="<table><tr><th>名称</th><th>Key</th><th>创建时间</th><th>状态</th><th></th></tr>"+
    d.api_keys.map(k=>`<tr><td>${k.name}</td><td>${k.key}</td><td>${k.created}</td><td>${k.enabled?"启用":"停用"}</td>
    <td><button class="btn alt small" onclick="keyAct('toggle','${k.id}')">${k.enabled?"停用":"启用"}</button> <button class="btn danger small" onclick="keyAct('revoke','${k.id}')">吊销</button></td></tr>`).join("")+"</table>";
-  $("ev_url").value=d.events.webhook_url||"";$("ev_new").checked=!!d.events.new_message;$("ev_handoff").checked=!!d.events.handoff_needed;$("ev_sent").checked=!!d.events.reply_sent;
+  $("ev_url").value=d.events.webhook_url||"";$("ev_new").checked=!!d.events.new_message;$("ev_handoff").checked=!!d.events.handoff_needed;$("ev_sent").checked=!!d.events.reply_sent;$("ev_paste").checked=d.events.agent_paste_ready!==false;
   $("mcptools").value=JSON.stringify(d.mcp_tools||[],null,1);
   $("mcp_url").textContent=location.origin+"/mcp";}
 async function keyAct(action,id){await api("/api/admin/apikeys",{action,id});loadAgent();}
 $("createkey").onclick=async()=>{const r=await api("/api/admin/apikeys",{action:"create",name:$("keyname").value||"未命名"});
   $("newkey").textContent=r.ok?("新 Key（只显示一次）："+r.key):(r.error||"失败");loadAgent();};
-$("saveevents").onclick=async()=>{await api("/api/admin/agent",{events:{webhook_url:$("ev_url").value,new_message:$("ev_new").checked,handoff_needed:$("ev_handoff").checked,reply_sent:$("ev_sent").checked}});alert("已保存");};
+$("saveevents").onclick=async()=>{await api("/api/admin/agent",{events:{webhook_url:$("ev_url").value,new_message:$("ev_new").checked,handoff_needed:$("ev_handoff").checked,reply_sent:$("ev_sent").checked,agent_paste_ready:$("ev_paste").checked}});alert("已保存");};
 $("savemcptools").onclick=async()=>{try{const v=JSON.parse($("mcptools").value||"[]");await api("/api/admin/agent",{mcp_tools:v});alert("已保存");}catch(e){alert("JSON 格式错误");}};
 function companyChecks(prefix,selected){
   return COMPANIES.map(c=>`<label style="display:inline-block;margin-right:12px"><input type="checkbox" class="${prefix}" value="${c.id}" ${(selected||[]).includes(c.id)?"checked":""} style="width:auto"> ${c.name}</label>`).join("");
@@ -1297,8 +1408,8 @@ $("savesettings").onclick=async()=>{CFG.persona={name:$("p_name").value,style:$(
   CFG.kb_min_score=parseFloat($("minscore").value);CFG.temperature=parseFloat($("temp").value);CFG.show_sources=$("showsrc").checked;
   await api("/api/admin/config",CFG);alert("已保存");};
 async function loadLogs(){const logs=await api("/api/admin/logs?limit=100");
-  $("logs").innerHTML="<table><tr><th>时间</th><th>渠道</th><th>问题</th><th>回复</th><th>模式</th><th>模型</th></tr>"+
-  logs.map(l=>`<tr><td>${l.time}</td><td>${l.channel}</td><td>${l.q}</td><td>${l.a}</td><td>${l.mode}</td><td>${l.provider||"-"}</td></tr>`).join("")+"</table>";}
+  $("logs").innerHTML="<table><tr><th>时间</th><th>渠道</th><th>问题</th><th>客户可见回复</th><th>模式</th><th>交付</th><th>来源</th></tr>"+
+  logs.map(l=>`<tr><td>${esc(l.time||"")}</td><td>${esc(l.channel||"")}</td><td>${esc(l.q||"")}</td><td>${esc(l.a||"")}</td><td>${esc(l.mode||"")}</td><td>${l.paste_required?"待粘贴 "+esc(l.paste_id||""):(l.delivery==="agent_auto_send"?"智能体自动外发":esc(l.delivery||"自动回复"))}</td><td>${esc(l.source_label||l.provider||"-")}</td></tr>`).join("")+"</table>";}
 async function loadAudit(){const rows=await api("/api/admin/audit");
   $("audit").innerHTML="<table><tr><th>时间</th><th>操作人</th><th>操作</th><th>详情</th></tr>"+
   rows.map(r=>`<tr><td>${r.time}</td><td>${r.user}</td><td>${r.action}</td><td>${r.detail}</td></tr>`).join("")+"</table>";}

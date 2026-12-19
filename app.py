@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""晓寒AI回复系统 v1.5 —— 主程序（Agent智能体接入：OpenClaw/WorkBuddy/Codex/豆包/Gemini/Hermes/Webhook）。
+"""晓寒AI回复系统 v1.5.1 —— 主程序（Agent智能体只生成待粘贴结果，不直接参与客户回复）。
 启动：python3 app.py [--port 8765] [--host 127.0.0.1]
 管理后台：http://127.0.0.1:8765/
 对外接口：POST /api/chat（详见 docs/接口文档.md）
@@ -20,7 +20,7 @@ from mcp_client import run_configured_tools
 from dict_engine import DictEngine
 import urllib.request as _urlreq
 
-APP_VERSION = "1.5"
+APP_VERSION = "1.5.1"
 DATA_DIR = os.environ.get("DATA_DIR") or os.path.join(BASE, "data")
 os.makedirs(DATA_DIR, exist_ok=True)
 CONFIG_PATH = os.path.join(DATA_DIR, "config.json")
@@ -29,7 +29,7 @@ LOG_PATH = os.path.join(DATA_DIR, "logs.jsonl")
 DEFAULT_CONFIG = {
     "providers": copy.deepcopy(PRESETS),
     "fallback_order": ["local", "deepseek", "qwen", "glm", "kimi", "doubao", "ernie", "hunyuan", "minimax", "openai"],
-    "agent": {"brain_mode": False, "current_agent_id": ""},
+    "agent": {"brain_mode": False, "current_agent_id": "", "auto_send_default": False, "auto_send_by_company": {}},
     "embedding": {"enabled": False, "provider_id": "openai", "model": "text-embedding-3-small"},
     "persona": {
         "name": "晓寒客服",
@@ -45,7 +45,7 @@ DEFAULT_CONFIG = {
     "show_sources": True,
     "handoff_notify_url": "",
     "api_keys": [],
-    "events": {"webhook_url": "", "new_message": True, "handoff_needed": True, "reply_sent": True},
+    "events": {"webhook_url": "", "new_message": True, "handoff_needed": True, "reply_sent": True, "agent_paste_ready": True},
     "mcp_tools": [],
     "employee_kb_edit": False,
     "language": {"reply_language": "zh-first", "cross_lang": True},
@@ -134,74 +134,139 @@ def is_agent_provider(p):
 def agent_providers():
     return [p for p in CFG["providers"] if is_agent_provider(p)]
 
+def agent_provider_by_id(agent_id):
+    return next((p for p in agent_providers() if p["id"] == agent_id), None)
+
 def current_agent():
     aid = (CFG.get("agent") or {}).get("current_agent_id", "")
-    for p in agent_providers():
-        if p["id"] == aid:
-            return p
-    return None
+    return agent_provider_by_id(aid)
 
-def agent_status():
+def model_providers():
+    """自动回复只允许大模型提供方；Agent 智能体永不进入客户自动回复链。"""
+    by_id = {p["id"]: p for p in CFG["providers"]}
+    models = [by_id[i] for i in CFG.get("fallback_order", []) if i in by_id and not is_agent_provider(by_id[i])]
+    models += [p for p in CFG["providers"] if not is_agent_provider(p) and p not in models]
+    return models
+
+def ordered_providers():
+    """兼容旧调用名：只返回可参与自动回复的大模型链。"""
+    return model_providers()
+
+def effective_provider():
+    """当前实际生成方式：智能体生成待粘贴，或大模型自动回复。
+
+    智能体模式下当前智能体不可用时才回退大模型自动回复；大模型模式下
+    即使全部大模型不可用，也不会把智能体结果直接发给客户。
+    """
+    cur = current_agent()
+    if (CFG.get("agent") or {}).get("brain_mode") and cur and GW.usable(cur):
+        return cur
+    return next((p for p in model_providers() if GW.usable(p)), None)
+
+def agent_auto_send(company_id=None):
+    """智能体自动外发开关：默认关；可设全局默认，也可按公司独立覆盖。"""
+    agent_cfg = CFG.get("agent") or {}
+    cid = COMPANIES.resolve(company_id or "default")
+    by_company = agent_cfg.get("auto_send_by_company") or {}
+    if cid in by_company:
+        return bool(by_company[cid])
+    return bool(agent_cfg.get("auto_send_default", False))
+
+def agent_auto_send_map():
+    return {c["id"]: agent_auto_send(c["id"]) for c in COMPANIES.companies}
+
+def set_agent_auto_send(enabled, company_id=None):
+    agent_cfg = CFG.setdefault("agent", {})
+    if company_id:
+        cid = COMPANIES.resolve(company_id)
+        agent_cfg.setdefault("auto_send_by_company", {})[cid] = bool(enabled)
+        save_config(CFG)
+        return cid, agent_auto_send(cid)
+    agent_cfg["auto_send_default"] = bool(enabled)
+    save_config(CFG)
+    return "", bool(enabled)
+
+def agent_status(company_id=None):
     cur = current_agent()
     brain_mode = bool((CFG.get("agent") or {}).get("brain_mode", False))
-    eff = next((p for p in ordered_providers() if GW.usable(p)), None)
+    eff = effective_provider()
+    cid = COMPANIES.resolve(company_id or "default")
+    auto_send = agent_auto_send(cid)
     return {"brain": "agent" if brain_mode else "model",
+            "generation_mode": "agent_paste" if brain_mode else "model_auto_reply",
+            "agent_delivery": "auto_send" if auto_send else "paste",
+            "agent_auto_reply": auto_send,
+            "auto_send": auto_send,
+            "auto_send_default": bool((CFG.get("agent") or {}).get("auto_send_default", False)),
+            "auto_send_by_company": agent_auto_send_map(),
+            "auto_send_company_id": cid,
             "effective_brain": ({"kind": "agent" if is_agent_provider(eff) else "model",
                                  "id": eff["id"], "name": eff.get("name", eff["id"]),
-                                 "model": eff.get("model", "")} if eff else None),
+                                 "model": eff.get("model", ""),
+                                 "delivery": ("auto_send" if auto_send else "paste") if is_agent_provider(eff) else "auto_reply",
+                                 "auto_reply": auto_send if is_agent_provider(eff) else True} if eff else None),
             "brain_mode": brain_mode,
             "current_agent_id": cur["id"] if cur else "",
             "current_agent": ({"id": cur["id"], "name": cur.get("name", cur["id"]),
                                "model": cur.get("model", ""), "type": cur.get("type", "agent"),
-                               "usable": GW.usable(cur)} if cur else None),
+                               "usable": GW.usable(cur), "delivery": "auto_send" if auto_send else "paste",
+                               "auto_reply": auto_send} if cur else None),
             "agents": [{"id": p["id"], "name": p.get("name", p["id"]), "model": p.get("model", ""),
                         "type": p.get("type", "agent"), "enabled": bool(p.get("enabled", True)),
-                        "usable": GW.usable(p), "is_current": bool(cur and p["id"] == cur["id"])}
+                        "usable": GW.usable(p), "is_current": bool(cur and p["id"] == cur["id"]),
+                        "delivery": "auto_send" if auto_send else "paste", "auto_reply": auto_send}
                        for p in agent_providers()]}
 
-def brain_label():
-    eff = next((p for p in ordered_providers() if GW.usable(p)), None)
+def brain_label(company_id=None):
+    eff = effective_provider()
     if not eff:
-        return "知识库模式（无可用大脑）"
-    kind = "智能体大脑" if is_agent_provider(eff) else "大模型大脑"
-    return f"{kind}：{eff.get('name', eff['id'])}"
+        return "知识库模式（无可用大模型；智能体可手动调用生成）"
+    if is_agent_provider(eff):
+        mode = "自动外发" if agent_auto_send(company_id) else "待粘贴"
+        return f"智能体生成（{mode}）：{eff.get('name', eff['id'])}"
+    return f"大模型自动回复：{eff.get('name', eff['id'])}"
 
-def brain_block():
+def brain_block(company_id=None):
     cur = current_agent()
-    eff = next((p for p in ordered_providers() if GW.usable(p)), None)
+    eff = effective_provider()
+    brain_mode = bool((CFG.get("agent") or {}).get("brain_mode", False))
+    auto_send = agent_auto_send(company_id)
     return {"agent_id": cur["id"] if cur else "",
             "agent_name": (cur.get("name", cur["id"]) if cur else (eff.get("name", "") if eff else "")),
-            "brain_mode": bool((CFG.get("agent") or {}).get("brain_mode", False)),
-            "label": brain_label()}
+            "brain_mode": brain_mode,
+            "generation_mode": "agent_paste" if brain_mode else "model_auto_reply",
+            "agent_delivery": "auto_send" if auto_send else "paste", "agent_auto_reply": auto_send,
+            "auto_send": auto_send, "auto_send_by_company": agent_auto_send_map(),
+            "effective_kind": ("agent" if is_agent_provider(eff) else "model") if eff else "",
+            "label": brain_label(company_id)}
 
-def mp_agents_payload():
+def mp_agents_payload(company_id=None):
     cur = current_agent()
+    cid = COMPANIES.resolve(company_id or "default")
+    auto_send = agent_auto_send(cid)
     items = []
     for p in CFG["providers"]:
         conn = GW.conn_state(p)
+        is_agent = is_agent_provider(p)
         items.append({"id": p["id"], "name": p.get("name", p["id"]),
-                      "kind": "agent" if is_agent_provider(p) else "model",
+                      "kind": "agent" if is_agent else "model",
                       "desc": p.get("note", ""), "model": p.get("model", ""),
                       "configured": GW.usable(p), "connected": conn["connected"],
-                      "latency_ms": conn["latency_ms"], "error": conn["error"]})
+                      "latency_ms": conn["latency_ms"], "error": conn["error"],
+                      "delivery": ("auto_send" if auto_send else "paste") if is_agent else "auto_reply",
+                      "auto_reply": auto_send if is_agent else True})
     return {"ok": True, "server_version": APP_VERSION,
             "current_agent": cur["id"] if cur else "",
             "current_agent_detail": ({"id": cur["id"], "name": cur.get("name", cur["id"]),
-                                      "model": cur.get("model", "")} if cur else None),
+                                      "model": cur.get("model", ""), "delivery": "auto_send" if auto_send else "paste",
+                                      "auto_reply": auto_send} if cur else None),
             "brain_mode": bool((CFG.get("agent") or {}).get("brain_mode", False)),
-            "brain_label": brain_label(), "agents": items}
-
-def ordered_providers():
-    by_id = {p["id"]: p for p in CFG["providers"]}
-    models = [by_id[i] for i in CFG.get("fallback_order", []) if i in by_id and not is_agent_provider(by_id[i])]
-    models += [p for p in CFG["providers"] if not is_agent_provider(p) and p not in models]
-    agents = agent_providers()
-    cur = current_agent()
-    if cur:
-        agents = [cur] + [p for p in agents if p is not cur]
-    if (CFG.get("agent") or {}).get("brain_mode") and cur and GW.usable(cur):
-        return [cur] + models + [p for p in agents if p is not cur]
-    return models + agents
+            "generation_mode": "agent_paste" if (CFG.get("agent") or {}).get("brain_mode") else "model_auto_reply",
+            "agent_delivery": "auto_send" if auto_send else "paste", "agent_auto_reply": auto_send,
+            "auto_send": auto_send, "auto_send_company_id": cid,
+            "auto_send_default": bool((CFG.get("agent") or {}).get("auto_send_default", False)),
+            "auto_send_by_company": agent_auto_send_map(),
+            "brain_label": brain_label(cid), "agents": items}
 
 def embed_fn(text):
     emb = CFG.get("embedding", {})
@@ -232,6 +297,191 @@ def log_chat(entry):
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     except Exception:
         pass
+
+# ---------------- Agent 智能体待粘贴队列 ----------------
+PASTE_PATH = os.path.join(DATA_DIR, "paste_queue.json")
+PASTE_STATUS_LABELS = {"pending": "待粘贴", "done": "已粘贴", "ignored": "已忽略", "sent": "已自动外发"}
+
+def load_paste_items():
+    if os.path.exists(PASTE_PATH):
+        try:
+            items = json.load(open(PASTE_PATH, encoding="utf-8"))
+            return items if isinstance(items, list) else []
+        except Exception:
+            return []
+    return []
+
+def save_paste_items(items):
+    json.dump(items[-1000:], open(PASTE_PATH, "w", encoding="utf-8"), ensure_ascii=False, indent=1)
+
+def _company_name(company_id):
+    cid = COMPANIES.resolve(company_id or "default")
+    for c in COMPANIES.companies:
+        if c.get("id") == cid:
+            return c.get("name", cid)
+    return cid
+
+def _shop_name(company_id, shop=""):
+    return (shop or "").strip() or _company_name(company_id)
+
+def _paste_sources(sources):
+    out = []
+    for s in sources or []:
+        if not isinstance(s, dict):
+            continue
+        out.append({"doc": s.get("doc", ""), "idx": s.get("idx", 0),
+                    "text": (s.get("text", "") or "")[:500], "score": s.get("score", 0),
+                    "folder_id": s.get("folder_id", "")})
+    return out[:8]
+
+def paste_view(item):
+    if not item:
+        return None
+    cid = item.get("company_id", "default")
+    status = item.get("status", "pending")
+    result = item.get("result", "") or item.get("agent_result", "") or ""
+    return {"id": item.get("id", ""), "time": item.get("time", ""), "created_at": item.get("created_at", item.get("time", "")),
+            "company_id": cid, "company_name": item.get("company_name") or _company_name(cid),
+            "shop": item.get("shop") or _shop_name(cid), "platform": item.get("platform") or item.get("channel", ""),
+            "channel": item.get("channel", ""), "session": item.get("session", ""),
+            "question": item.get("question", ""), "result": result, "agent_result": result,
+            "copy_text": result, "agent_id": item.get("agent_id", ""), "agent_name": item.get("agent_name", ""),
+            "agent_model": item.get("agent_model", ""), "source_type": item.get("source_type", "agent"),
+            "source_label": item.get("source_label", ""), "sources": item.get("sources", []),
+            "context_note": item.get("context_note", ""), "status": status,
+            "status_label": PASTE_STATUS_LABELS.get(status, status), "assignee": item.get("assignee", ""),
+            "created_by": item.get("created_by", ""), "handled_by": item.get("handled_by", ""),
+            "handled_at": item.get("handled_at", ""), "handoff_id": item.get("handoff_id", ""),
+            "sent_at": item.get("sent_at", ""), "send_via": item.get("send_via", item.get("channel", "")),
+            "send_result": item.get("send_result", None), "send_error": item.get("send_error", ""),
+            "delivery": "agent_auto_send" if item.get("auto_sent") else "manual_paste",
+            "auto_sent": bool(item.get("auto_sent"))}
+
+def create_paste_item(question, result, company_id="default", shop="", platform="", channel="",
+                      session_id="", agent=None, source_type="agent", source_label="",
+                      sources=None, context_note="", handoff_id="", assignee="", created_by="system",
+                      auto_sent=False, send_result=None):
+    cid = COMPANIES.resolve(company_id or "default")
+    agent = agent or {}
+    sent = bool(auto_sent)
+    item = {"id": f"p{int(time.time()*1000)}", "time": now(), "created_at": now(),
+            "company_id": cid, "company_name": _company_name(cid),
+            "shop": _shop_name(cid, shop), "platform": (platform or channel or "").strip(),
+            "channel": channel or platform or "", "session": session_id or "",
+            "question": (question or "").strip(), "result": (result or "").strip(),
+            "agent_id": agent.get("id", "") if isinstance(agent, dict) else "",
+            "agent_name": agent.get("name", "") if isinstance(agent, dict) else "",
+            "agent_model": agent.get("model", "") if isinstance(agent, dict) else "",
+            "source_type": source_type or "agent", "source_label": source_label or "",
+            "sources": _paste_sources(sources), "context_note": context_note or "",
+            "status": "sent" if sent else "pending", "assignee": assignee or "",
+            "created_by": created_by or "system",
+            "handled_by": "system" if sent else "", "handled_at": now() if sent else "",
+            "handoff_id": handoff_id or "",
+            "sent_at": now() if sent else "", "send_via": channel or platform or "",
+            "send_result": send_result, "send_error": "",
+            "delivery": "agent_auto_send" if sent else "manual_paste", "auto_sent": sent}
+    with LOCK:
+        items = load_paste_items()
+        items.append(item)
+        save_paste_items(items)
+    return item
+
+def paste_counts(items=None):
+    items = load_paste_items() if items is None else items
+    return {"pending": sum(1 for i in items if i.get("status", "pending") == "pending"),
+            "done": sum(1 for i in items if i.get("status") == "done"),
+            "ignored": sum(1 for i in items if i.get("status") == "ignored"),
+            "sent": sum(1 for i in items if i.get("status") == "sent"),
+            "total": len(items)}
+
+def _paste_visible_items(user, company_id="", shop="", platform="", status="pending"):
+    items = load_paste_items()
+    allowed = user_companies(user) if user else None
+    if allowed is not None:
+        items = [i for i in items if i.get("company_id", "default") in allowed]
+    if company_id:
+        cid = COMPANIES.resolve(company_id)
+        items = [i for i in items if i.get("company_id", "default") == cid]
+    if shop:
+        needle = shop.strip().lower()
+        items = [i for i in items if needle in (i.get("shop", "") or "").lower()
+                 or needle in (i.get("company_name", "") or "").lower()]
+    if platform:
+        items = [i for i in items if (i.get("platform") or i.get("channel", "")) == platform]
+    if status and status != "all":
+        items = [i for i in items if i.get("status", "pending") == status]
+    return items
+
+def update_paste_status(paste_id, status, user):
+    if status not in ("done", "ignored"):
+        return None, "状态只能是 done（已粘贴）或 ignored（已忽略）"
+    with LOCK:
+        items = load_paste_items()
+        target = next((i for i in items if i.get("id") == paste_id), None)
+        if not target:
+            return None, "未找到该待粘贴项"
+        if user and not user_can_company(user, target.get("company_id", "default")):
+            return None, "该待粘贴项属于未分配给你的公司"
+        old = target.get("status", "pending")
+        if old != status:
+            if old != "pending":
+                return None, f"该项已是「{PASTE_STATUS_LABELS.get(old, old)}」，不能再变更"
+            target["status"] = status
+            target["handled_by"] = user["username"] if user else ""
+            target["handled_at"] = now()
+            save_paste_items(items)
+            # 已粘贴意味着员工已在对应店铺后台人工发送；关联转人工同步结单，但不调用任何连接器。
+            if status == "done" and target.get("handoff_id"):
+                handoffs = load_handoffs()
+                for h in handoffs:
+                    if h.get("id") == target["handoff_id"] and h.get("status") == "pending":
+                        h["status"] = "done"
+                        h["handled_at"] = target["handled_at"]
+                        h["handled_via"] = "paste"
+                        h["paste_id"] = target["id"]
+                        if not h.get("assignee"):
+                            h["assignee"] = target["handled_by"]
+                        save_handoffs(handoffs)
+                        break
+    return target, ""
+
+def _paste_item_by_id(paste_id):
+    return next((i for i in load_paste_items() if i.get("id") == paste_id), None)
+
+def mark_agent_send_result(paste_id, send_result):
+    """连接器实际发送后回填发送记录；发送失败则自动回落为待粘贴，避免结果丢失。"""
+    if not paste_id or not isinstance(send_result, dict):
+        return None
+    with LOCK:
+        items = load_paste_items()
+        target = next((i for i in items if i.get("id") == paste_id), None)
+        if not target:
+            return None
+        # 待粘贴项的连接器发送结果只是等待语发送结果，不能把智能体原文误标为已外发。
+        if not target.get("auto_sent") and target.get("status") != "sent" and target.get("delivery") != "agent_auto_send":
+            return target
+        target["send_result"] = send_result
+        if send_result.get("ok"):
+            target["status"] = "sent"
+            target["auto_sent"] = True
+            target["delivery"] = "agent_auto_send"
+            target["sent_at"] = target.get("sent_at") or now()
+            target["send_error"] = ""
+        else:
+            target["status"] = "pending"
+            target["auto_sent"] = False
+            target["delivery"] = "manual_paste"
+            target["send_error"] = str(send_result.get("error") or send_result.get("result") or "连接器发送失败")[:300]
+            target["handled_by"] = ""
+            target["handled_at"] = ""
+            if not target.get("handoff_id"):
+                h = enqueue_handoff(target.get("session", ""), target.get("channel", ""),
+                                    target.get("question", ""), "agent-paste", target.get("company_id", "default"))
+                target["handoff_id"] = h.get("id", "")
+                target["assignee"] = h.get("assignee", "")
+        save_paste_items(items)
+        return target
 
 
 def _extract_answer(chunk, query):
@@ -295,16 +545,26 @@ def expand_query(msg, lang, company_id=""):
     return out
 
 # ---------------- 回复引擎 ----------------
-def reply(message, session_id="default", channel="web", company_id=None, folder_id=None, include_subtree=True, record=True):
-    """company_id：公司上下文（None 时按连接器绑定/默认公司解析）；folder_id：检索范围（None=全公司，''=未分类，id=该文件夹）。"""
+def reply(message, session_id="default", channel="web", company_id=None, folder_id=None, include_subtree=True, record=True,
+          shop="", platform="", context_note="", force_agent_id="", agent_only=False, created_by="system"):
+    """company_id：公司上下文（None 时按连接器绑定/默认公司解析）；folder_id：检索范围（None=全公司，''=未分类，id=该文件夹）。
+
+    Agent 智能体双模式：公司自动外发开关关闭时，智能体结果只进待粘贴队列，
+    reply 字段只放给客户看的等待语；开启时智能体结果才作为 reply 交连接器外发，
+    并在 _finish 中留下发送记录。大模型/FAQ/词典/知识库自动回复不受此开关影响。
+    """
     t0 = time.time()
     cid = resolve_company(company_id, channel)
     kb = COMPANIES.kb(cid)
     folder_ids = kb.scope_folder_ids(folder_id, include_subtree)
-    result = {"reply": "", "sources": [], "model_used": None, "provider": None, "provider_id": None,
+    result = {"reply": "", "customer_reply": "", "agent_result": "", "suggestion": "",
+              "sources": [], "model_used": None, "provider": None, "provider_id": None,
               "agent": None, "agent_name": "", "source_label": "",
               "faq_hit": False, "handoff": False, "mode": "", "latency_ms": 0, "usage": None, "language": "zh",
-              "company_id": cid}
+              "company_id": cid, "shop": _shop_name(cid, shop), "platform": platform or channel,
+              "paste_required": False, "paste_item_id": "", "paste_status": "",
+              "agent_auto_send": agent_auto_send(cid), "auto_sent": False, "delivery": "auto_reply",
+              "send_record_id": ""}
     msg = (message or "").strip()
     lang = reply_language(msg) if msg else "zh"
     result["language"] = lang
@@ -316,19 +576,19 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
     if any(k in msg for k in ["转人工", "人工客服", "真人客服", "找人工", "人工服务"]):
         result["reply"] = "Sure, transferring you to a human agent now." if lang == "en" else "好的，正在为您转接人工客服，请稍等。"
         result["handoff"] = True; result["mode"] = "user-request"
-        (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
+        (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
         return result
 
     hit = sensitive_hit(msg)
     if hit:
         result["reply"] = "您的问题涉及需要人工确认的内容，已为您转人工客服，请稍等。"
         result["handoff"] = True; result["mode"] = "sensitive"
-        (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
+        (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
         return result
 
     # 0) 晓寒词典查词意图（中英双向，词典全局共享、公司术语优先）：命中直接按词典作答
     dc = CFG.get("dict", {})
-    if dc.get("enabled", True) and dc.get("lookup_reply", True) and DICT.loaded:
+    if not agent_only and dc.get("enabled", True) and dc.get("lookup_reply", True) and DICT.loaded:
         det = DICT.detect_lookup(msg)
         if det:
             q, direction = det
@@ -339,7 +599,7 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
                 result["mode"] = "dict"
                 result["sources"] = [{"doc": "晓寒词典", "idx": 0,
                                       "text": dhit.get("word") or dhit.get("term") or q, "score": 1.0}]
-                (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
+                (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
                 return result
 
     # 1) FAQ 精确层（仅本公司、当前检索范围；英文先按原问句匹配，未中再用扩展词）
@@ -359,68 +619,146 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
 
     # 仲裁：FAQ 强命中（问句本身）直接答；弱命中（仅关键词）时若知识库有强命中则以知识库为准
     kb_strong = bool(strong) and (qv is not None or strong[0]["score"] >= 6.0)
-    if faq and (faq_exact or score >= 0.85 or not kb_strong):
+    if not agent_only and faq and (faq_exact or score >= 0.85 or not kb_strong):
         result["reply"] = faq.get("a_en") if (lang == "en" and faq.get("a_en")) else faq["a"]
         result["faq_hit"] = True; result["mode"] = "faq"
         result["sources"] = [{"doc": "FAQ", "idx": 0, "text": faq["q"], "score": round(score, 3)}]
-        (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
+        (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
         return result
 
-    # 3) 模型生成（带检索上下文 + 人设）
-    providers = ordered_providers()
-    any_usable = any(GW.usable(p) for p in providers)
-    if any_usable:
-        ctx_text = ""
-        if context:
-            ctx_text = "\n\n".join(f"【资料{i+1}｜{h['doc']} 第{h['idx']+1}段】{h['text']}" for i, h in enumerate(context))
-        persona = CFG.get("persona_en") if lang == "en" else CFG["persona"]
+    # 3) 生成环节：大模型自动回复；Agent智能体按公司开关分流（待粘贴 / 自动外发）
+    ctx_text = ""
+    if context:
+        ctx_text = "\n\n".join(f"【资料{i+1}｜{h['doc']} 第{h['idx']+1}段】{h['text']}" for i, h in enumerate(context))
+    persona = CFG.get("persona_en") if lang == "en" else CFG["persona"]
+    if lang == "en":
+        base_sys_prompt = (f"You are {persona['name']}. {persona['style']}\n"
+                           "Requirements: 1) Answer in English, based on the materials below (they may be in Chinese; translate faithfully), citing [source number] at sentence ends; "
+                           "2) If materials do not cover it, say so and suggest human support; 3) Never invent facts.")
+    else:
+        base_sys_prompt = (f"你是{persona['name']}。{persona['style']}\n"
+                           "回答要求：1) 优先依据下面资料回答，并在句末用[资料编号]标注来源；"
+                           "2) 资料不足以回答时，明确说资料里没有，并建议转人工；3) 不要编造。")
+    if dc.get("enabled", True) and dc.get("term_align", True) and DICT.loaded:
+        tblock = DICT.terminology_block(msg, ctx_text, company_id=cid)
+        if tblock:
+            base_sys_prompt += "\n" + tblock
+    user_prompt = (f"资料：\n{ctx_text}\n\n客户问题：{msg}" if ctx_text else f"（知识库未检索到相关资料）\n\n客户问题：{msg}")
+    if context_note:
+        user_prompt = f"背景补充：{context_note}\n\n" + user_prompt
+    tool_results = run_configured_tools(CFG.get("mcp_tools", []), msg)
+    if tool_results:
+        tool_text = "\n\n".join(f"【工具·{n}】{t}" for n, t in tool_results)
+        user_prompt = f"工具查询结果：\n{tool_text}\n\n" + user_prompt
+    gw_context = {"raw_message": msg, "session_id": session_id, "kb_hits": context,
+                  "company_id": cid, "company": _mp_company_names().get(cid, cid),
+                  "shop": result["shop"], "platform": result["platform"],
+                  "context_note": context_note, "lang": lang}
+
+    def _agent_sys_prompt(auto_send):
         if lang == "en":
-            sys_prompt = (f"You are {persona['name']}. {persona['style']}\n"
-                          "Requirements: 1) Answer in English, based on the materials below (they may be in Chinese; translate faithfully), citing [source number] at sentence ends; "
-                          "2) If materials do not cover it, say so and suggest human support; 3) Never invent facts.")
+            delivery_note = ("Your result will be sent to the customer through the shop connector. "
+                             "Write only the final customer-facing reply; do not mention tools or internal process."
+                             if auto_send else
+                             "Your result is only a draft for staff to copy and paste into the shop backend. "
+                             "Write only the draft text staff can paste; do not claim it has been sent.")
         else:
-            sys_prompt = (f"你是{persona['name']}。{persona['style']}\n"
-                          "回答要求：1) 优先依据下面资料回答，并在句末用[资料编号]标注来源；"
-                          "2) 资料不足以回答时，明确说资料里没有，并建议转人工；3) 不要编造。")
-        # 晓寒词典术语对照注入：保证中英译法一致准确
-        if dc.get("enabled", True) and dc.get("term_align", True) and DICT.loaded:
-            tblock = DICT.terminology_block(msg, ctx_text, company_id=cid)
-            if tblock:
-                sys_prompt += "\n" + tblock
-        user_prompt = (f"资料：\n{ctx_text}\n\n客户问题：{msg}" if ctx_text else f"（知识库未检索到相关资料）\n\n客户问题：{msg}")
-        tool_results = run_configured_tools(CFG.get("mcp_tools", []), msg)
-        if tool_results:
-            tool_text = "\n\n".join(f"【工具·{n}】{t}" for n, t in tool_results)
-            user_prompt = f"工具查询结果：\n{tool_text}\n\n" + user_prompt
+            delivery_note = ("你的生成结果会经店铺连接器发送给客户。只输出可直接发送给客户的最终回复，不要提工具、系统或内部流程。"
+                             if auto_send else
+                             "你的生成结果只是给员工复制粘贴到对应店铺后台的草稿。只输出员工可直接粘贴的文本，不要声称已经发送，也不要写内部说明。")
+        return base_sys_prompt + "\n智能体交付要求：" + delivery_note
+
+    forced_agent = agent_provider_by_id(force_agent_id) if force_agent_id else None
+    brain_agent = current_agent() if (CFG.get("agent") or {}).get("brain_mode") else None
+    agent_to_call = forced_agent or brain_agent
+    if agent_only and not agent_to_call:
+        result["reply"] = CFG["handoff_text"] if lang != "en" else CFG.get("handoff_text_en", CFG["handoff_text"])
+        result["handoff"] = True; result["mode"] = "agent-error"; result["delivery"] = "handoff"
+        result["agent_error"] = "未找到可调用的智能体，请先在 Agent智能体 页设置当前智能体"
+        (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
+        return result
+    if agent_to_call:
+        if GW.usable(agent_to_call):
+            auto_send = agent_auto_send(cid)
+            text, provider, usage = GW.chat([agent_to_call], [
+                {"role": "system", "content": _agent_sys_prompt(auto_send)},
+                {"role": "user", "content": user_prompt},
+            ], temperature=CFG.get("temperature", 0.3), context=gw_context)
+            if text:
+                if sensitive_hit(text):
+                    result["reply"] = "已为您转人工客服，请稍等。"
+                    result["handoff"] = True; result["mode"] = "sensitive"; result["delivery"] = "handoff"
+                    result["agent"] = agent_to_call.get("id"); result["agent_name"] = agent_to_call.get("name", "")
+                    result["provider"] = agent_to_call.get("name"); result["provider_id"] = agent_to_call.get("id")
+                    result["model_used"] = agent_to_call.get("model"); result["usage"] = usage
+                    result["sources"] = context
+                    (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
+                    return result
+                result["agent_result"] = text
+                result["suggestion"] = text
+                result["model_used"] = provider.get("model")
+                result["provider"] = provider.get("name")
+                result["provider_id"] = provider.get("id")
+                result["agent"] = provider.get("id")
+                result["agent_name"] = provider.get("name", "")
+                result["usage"] = usage
+                result["sources"] = context
+                result["agent_auto_send"] = auto_send
+                if auto_send:
+                    result["reply"] = text
+                    result["mode"] = "agent-auto+kb" if context else "agent-auto"
+                    result["delivery"] = "agent_auto_send"
+                    result["auto_sent"] = True
+                    result["paste_required"] = False
+                    result["handoff"] = False
+                else:
+                    result["reply"] = ("Thanks for your message. A staff member is handling it for you." if lang == "en"
+                                       else "已收到您的问题，客服正在为您处理，请稍等。")
+                    result["mode"] = "agent-paste+kb" if context else "agent-paste"
+                    result["delivery"] = "paste"
+                    result["auto_sent"] = False
+                    result["paste_required"] = True
+                    result["handoff"] = True
+                (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
+                return result
+            result["agent_error"] = "智能体调用失败或返回为空"
+        else:
+            result["agent_error"] = "当前智能体未启用或未配置完整"
+        if agent_only:
+            result["reply"] = CFG["handoff_text"] if lang != "en" else CFG.get("handoff_text_en", CFG["handoff_text"])
+            result["handoff"] = True; result["mode"] = "agent-error"; result["delivery"] = "handoff"
+            result["agent"] = agent_to_call.get("id"); result["agent_name"] = agent_to_call.get("name", "")
+            result["provider"] = agent_to_call.get("name"); result["provider_id"] = agent_to_call.get("id")
+            result["model_used"] = agent_to_call.get("model"); result["sources"] = context
+            (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
+            return result
+        # 智能体大脑生成失败：回退大模型自动回复链（智能体结果不会被直接外发）
+
+    providers = model_providers()
+    if any(GW.usable(p) for p in providers):
         text, provider, usage = GW.chat(providers, [
-            {"role": "system", "content": sys_prompt},
+            {"role": "system", "content": base_sys_prompt},
             {"role": "user", "content": user_prompt},
-        ], temperature=CFG.get("temperature", 0.3),
-            context={"raw_message": msg, "session_id": session_id, "kb_hits": context,
-                     "company_id": cid, "company": _mp_company_names().get(cid, cid),
-                     "lang": lang})
+        ], temperature=CFG.get("temperature", 0.3), context=gw_context)
         if text:
             if sensitive_hit(text):
                 text = "已为您转人工客服，请稍等。"
                 result["handoff"] = True
+                result["delivery"] = "handoff"
             result["reply"] = text
             result["model_used"] = provider.get("model")
             result["provider"] = provider.get("name")
             result["provider_id"] = provider.get("id")
-            if is_agent_provider(provider):
-                result["agent"] = provider.get("id")
-                result["agent_name"] = provider.get("name", "")
             result["usage"] = usage
-            if is_agent_provider(provider):
-                result["mode"] = "agent+kb" if context else "agent"
-            else:
-                result["mode"] = "model+kb" if context else "model"
+            result["mode"] = "model+kb" if context else "model"
             result["sources"] = context
             if not context:
                 result["handoff"] = True
-            (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
+                if result.get("delivery") == "auto_reply":
+                    result["delivery"] = "auto_reply"
+            (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
             return result
-        # 模型全失败 -> 落入知识库模式
+        # 大模型全失败 -> 落入知识库模式
 
     # 4) 知识库模式（无模型/模型失败）：用检索片段组织答案
     if strong:
@@ -439,7 +777,7 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
         result["reply"] = answer
         result["mode"] = "kb-only"
         result["sources"] = strong
-        (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
+        (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
         return result
 
     # 5) 无把握 -> 转人工
@@ -447,9 +785,9 @@ def reply(message, session_id="default", channel="web", company_id=None, folder_
         result["reply"] = CFG.get("handoff_text_en", CFG["handoff_text"])
     else:
         result["reply"] = CFG["offline_text"] if not in_work_hours() else CFG["handoff_text"]
-    result["handoff"] = True; result["mode"] = "handoff"
+    result["handoff"] = True; result["mode"] = "handoff"; result["delivery"] = "handoff"
     result["sources"] = hits
-    (_finish(result, msg, session_id, channel, t0, cid) if record else result.__setitem__("latency_ms", int((time.time()-t0)*1000)))
+    (_finish(result, msg, session_id, channel, t0, cid, shop=shop, platform=platform, context_note=context_note, created_by=created_by) if record else _stamp_latency(result, t0))
     return result
 
 USERS_PATH = os.path.join(DATA_DIR, "users.json")
@@ -609,11 +947,17 @@ def stats():
     for c in COMPANIES.list_with_counts():
         comp_stats.append({**c, "today_chats": by_company.get(c["id"], 0),
                            "pending_handoffs": sum(1 for i in load_handoffs()
-                                                   if i["status"] == "pending" and i.get("company_id", "default") == c["id"])})
+                                                   if i["status"] == "pending" and i.get("company_id", "default") == c["id"]),
+                           "paste_pending": sum(1 for i in load_paste_items()
+                                                if i.get("status", "pending") == "pending" and i.get("company_id", "default") == c["id"]),
+                           "agent_auto_send": agent_auto_send(c["id"])})
     return {"today_chats": len(todays), "total_chats": len(logs),
             "auto_rate": round(100 * len(auto) / len(todays), 1) if todays else 100.0,
             "handoffs_today": len(todays) - len(auto),
             "pending_handoffs": sum(1 for i in load_handoffs() if i["status"] == "pending"),
+            "paste_counts": paste_counts(),
+            "paste_pending": paste_counts()["pending"],
+            "agent_auto_send_by_company": agent_auto_send_map(),
             "avg_latency_ms": int(sum(lat) / len(lat)) if lat else 0,
             "trend": [{"day": d, "count": by_day[d]} for d in days],
             "usage": GW.usage, "kb": KB.status(), "companies": comp_stats,
@@ -675,7 +1019,7 @@ def _board_rows(board, d):
             rows.append([wd]+list((d.get("heat") or [[0]*24]*7)[i]))
         return "多维分析", rows
     if board=="feed":
-        return "实时会话流", [["时间","平台","公司","问题","状态","模型","延迟ms"]]+[[f["time"],f["channel"],f["company"],f["q"],"转人工" if f["handoff"] else "AI已回复",f["provider"],f["latency_ms"]] for f in d["feed"]]
+        return "实时会话流", [["时间","平台","公司","问题","状态","模型","延迟ms"]]+[[f["time"],f["channel"],f["company"],f["q"],"待粘贴" if f.get("paste_required") else ("智能体自动外发" if f.get("delivery")=="agent_auto_send" else ("转人工" if f["handoff"] else "AI已回复")),f["provider"],f["latency_ms"]] for f in d["feed"]]
     if board=="models":
         return "模型用量", [["提供方","模型","可用","调用","成功","失败","成功率%","Token","最近延迟ms"]]+[[m["name"],m["model"],"是" if m["usable"] else "否",m["calls"],m["ok"],m["fail"],m["success_rate"],m["tokens"],m["last_latency_ms"]] for m in d["models"]]
     if board=="companies":
@@ -701,7 +1045,7 @@ def _log_rows(user, company_id="", range_days=0):
         allowed=set(user_companies(user))
         logs=[l for l in logs if l.get("company_id","default") in allowed]
     names={c["id"]:c.get("name",c["id"]) for c in COMPANIES.list_with_counts()}
-    return [["时间","平台","公司","会话","客户问题","AI回复","模式","模型","转人工","延迟ms"]]+[[l.get("time",""),l.get("channel",""),names.get(l.get("company_id","default"),""),l.get("session",""),l.get("q",""),l.get("a",""),l.get("mode",""),l.get("provider") or "","是" if l.get("handoff") else "否",l.get("latency_ms",0)] for l in logs]
+    return [["时间","平台","公司","店铺","会话","客户问题","客户可见回复","智能体结果","模式","来源","交付方式","待粘贴ID","待粘贴状态","自动外发","转人工","延迟ms"]]+[[l.get("time",""),l.get("channel",""),names.get(l.get("company_id","default"),""),l.get("shop",""),l.get("session",""),l.get("q",""),l.get("a",""),l.get("agent_result",""),l.get("mode",""),l.get("source_label") or l.get("provider") or "",l.get("delivery","auto_reply"),l.get("paste_id",""),PASTE_STATUS_LABELS.get(l.get("paste_status",""),l.get("paste_status","")),"是" if l.get("auto_sent") else "否","是" if l.get("handoff") else "否",l.get("latency_ms",0)] for l in logs]
 def _faq_rows(kb):
     return [["问题","答案","英文问题","英文答案","关键词","文件夹ID"]]+[[f.get("q",""),f.get("a",""),f.get("q_en",""),f.get("a_en",""),"、".join(f.get("keywords") or []),f.get("folder_id","")] for f in kb.faqs]
 def _doc_rows(kb):
@@ -740,6 +1084,8 @@ def dashboard(range_days=1):
     auto_rate=round(100*len(auto)/len(sel),1) if sel else 100.0
     metrics={"chats":len(sel),"auto_rate":auto_rate,"handoffs":len(sel)-len(auto),
              "pending":sum(1 for i in load_handoffs() if i["status"]=="pending"),
+             "paste_pending":paste_counts()["pending"],"paste_counts":paste_counts(),
+             "agent_auto_send_by_company":agent_auto_send_map(),
              "avg_latency_ms":int(sum(lat)/len(lat)) if lat else 0,
              "satisfaction_est":round(min(99.0,70+auto_rate*0.29),1)}
     series=[]
@@ -763,7 +1109,9 @@ def dashboard(range_days=1):
           "handoff_rate":round(100*(len(cl)-len(ca))/len(cl),1) if cl else 0.0,
           "satisfaction_est":round(min(99.0,70+car*0.29),1),
           "avg_latency_ms":int(sum(l.get("latency_ms",0) for l in cl)/len(cl)) if cl else 0,
-          "pending":sum(1 for i in load_handoffs() if i["status"]=="pending" and i.get("company_id","default")==c["id"])})
+          "pending":sum(1 for i in load_handoffs() if i["status"]=="pending" and i.get("company_id","default")==c["id"]),
+          "paste_pending":sum(1 for i in load_paste_items() if i.get("status","pending")=="pending" and i.get("company_id","default")==c["id"]),
+          "agent_auto_send":agent_auto_send(c["id"])})
     companies.sort(key=lambda x:-x["chats"])
     models=[]
     for pr in CFG["providers"]:
@@ -779,7 +1127,10 @@ def dashboard(range_days=1):
         feed.append({"time":l.get("time",""),"channel":l.get("channel","web"),
           "company":comp_names.get(l.get("company_id","default"),l.get("company_id","")),
           "q":(l.get("q") or "")[:60],"handoff":bool(l.get("handoff")),"mode":l.get("mode",""),
-          "provider":l.get("provider") or "","latency_ms":l.get("latency_ms",0)})
+          "provider":l.get("provider") or "","latency_ms":l.get("latency_ms",0),
+          "paste_required":bool(l.get("paste_required")),"paste_id":l.get("paste_id",""),
+          "paste_status":l.get("paste_status",""),"delivery":l.get("delivery","auto_reply"),
+          "auto_sent":bool(l.get("auto_sent")),"source_label":l.get("source_label","")})
     # v1.4 聚合：平台 / 热力 / 漏斗 / 公司×平台交叉
     plats={}
     for l in sel:
@@ -841,39 +1192,94 @@ def get_connector(cid):
     ccfg = CFG.get("connectors", {}).get(cid, {})
     bound_company = ccfg.get("company_id") or None
     if cid == "wechat-kf":
-        return WeChatKFConnector(ccfg, lambda m, s, c: reply(m, s, c, company_id=bound_company))
+        return WeChatKFConnector(ccfg, lambda m, s, c, **kw: reply(m, s, c, company_id=kw.pop("company_id", None) or bound_company, **kw))
     if cid == "webhook":
-        return WebhookConnector(ccfg, lambda m, s, c: reply(m, s, c, company_id=bound_company))
+        return WebhookConnector(ccfg, lambda m, s, c, **kw: reply(m, s, c, company_id=kw.pop("company_id", None) or bound_company, **kw))
     return None
 
 def source_label_of(mode, provider_name="", provider_id=""):
+    if mode in ("agent-paste", "agent-paste+kb"):
+        return "智能体待粘贴 · " + (provider_name or provider_id or "")
+    if mode in ("agent-auto", "agent-auto+kb"):
+        return "智能体自动外发 · " + (provider_name or provider_id or "")
     if mode in ("agent", "agent+kb"):
         return "智能体 · " + (provider_name or provider_id or "")
     if mode in ("model", "model+kb"):
         return "大模型 · " + (provider_name or provider_id or "")
     return {"faq": "FAQ", "dict": "晓寒词典", "kb-only": "知识库", "welcome": "欢迎语",
             "handoff": "转人工", "sensitive": "转人工（敏感词）", "user-request": "转人工",
-            "low-confidence": "转人工"}.get(mode, mode or "")
+            "low-confidence": "转人工", "agent-error": "智能体生成失败"}.get(mode, mode or "")
 
 def _stamp_source(result):
     result["source_label"] = source_label_of(result.get("mode", ""), result.get("provider") or "", result.get("provider_id") or "")
+    result["customer_reply"] = result.get("reply", "")
+    if not result.get("suggestion"):
+        result["suggestion"] = result.get("agent_result") or result.get("reply", "")
     return result
 
-def _finish(result, msg, session_id, channel, t0, company_id="default"):
+def _stamp_latency(result, t0):
+    result["latency_ms"] = int((time.time() - t0) * 1000)
+    return _stamp_source(result)
+
+def _finish(result, msg, session_id, channel, t0, company_id="default", shop="", platform="",
+            context_note="", created_by="system"):
     _stamp_source(result)
     result["latency_ms"] = int((time.time() - t0) * 1000)
     emit_event("new_message", {"session": session_id, "channel": channel, "question": msg, "company_id": company_id})
+    handoff_item = None
     if result["handoff"]:
-        enqueue_handoff(msg, session_id, channel, result["mode"], company_id)
+        handoff_item = enqueue_handoff(msg, session_id, channel, result["mode"], company_id)
         emit_event("handoff_needed", {"session": session_id, "channel": channel, "question": msg, "mode": result["mode"], "company_id": company_id})
-    emit_event("reply_sent", {"session": session_id, "channel": channel, "mode": result["mode"],
-                              "provider": result["provider"], "handoff": result["handoff"], "company_id": company_id})
+    agent_provider = None
+    if result.get("agent"):
+        agent_provider = {"id": result.get("agent", ""), "name": result.get("agent_name", ""),
+                          "model": result.get("model_used") or ""}
+    if result.get("paste_required"):
+        item = create_paste_item(msg, result.get("agent_result", ""), company_id=company_id,
+                                 shop=shop or result.get("shop", ""), platform=platform or result.get("platform", channel),
+                                 channel=channel, session_id=session_id, agent=agent_provider,
+                                 source_type="agent", source_label=result.get("source_label", ""),
+                                 sources=result.get("sources", []), context_note=context_note,
+                                 handoff_id=handoff_item.get("id", "") if handoff_item else "",
+                                 assignee=handoff_item.get("assignee", "") if handoff_item else "",
+                                 created_by=created_by)
+        result["paste_item_id"] = item["id"]
+        result["paste_status"] = item["status"]
+        result["delivery"] = "paste"
+        result["auto_sent"] = False
+        emit_event("agent_paste_ready", {"session": session_id, "channel": channel, "mode": result["mode"],
+                                         "provider": result["provider"], "company_id": company_id,
+                                         "paste_item_id": item["id"], "shop": item["shop"],
+                                         "platform": item["platform"], "auto_sent": False})
+    elif result.get("delivery") == "agent_auto_send":
+        item = create_paste_item(msg, result.get("agent_result", ""), company_id=company_id,
+                                 shop=shop or result.get("shop", ""), platform=platform or result.get("platform", channel),
+                                 channel=channel, session_id=session_id, agent=agent_provider,
+                                 source_type="agent", source_label=result.get("source_label", ""),
+                                 sources=result.get("sources", []), context_note=context_note,
+                                 created_by=created_by, auto_sent=True)
+        result["paste_item_id"] = item["id"]
+        result["send_record_id"] = item["id"]
+        result["paste_status"] = item["status"]
+        result["auto_sent"] = True
+        emit_event("reply_sent", {"session": session_id, "channel": channel, "mode": result["mode"],
+                                  "provider": result["provider"], "handoff": result["handoff"],
+                                  "company_id": company_id, "delivery": "agent_auto_send",
+                                  "paste_item_id": item["id"], "auto_sent": True})
+    else:
+        emit_event("reply_sent", {"session": session_id, "channel": channel, "mode": result["mode"],
+                                  "provider": result["provider"], "handoff": result["handoff"], "company_id": company_id})
     log_chat({"time": now(), "session": session_id, "channel": channel, "q": msg,
               "a": result["reply"][:500], "mode": result["mode"],
               "provider": result["provider"], "provider_id": result.get("provider_id"),
               "agent": result.get("agent"), "agent_name": result.get("agent_name", ""),
+              "agent_result": (result.get("agent_result", "") or "")[:2000],
               "source_label": result.get("source_label", ""), "model": result["model_used"],
-              "handoff": result["handoff"], "latency_ms": result["latency_ms"], "company_id": company_id})
+              "handoff": result["handoff"], "latency_ms": result["latency_ms"], "company_id": company_id,
+              "shop": result.get("shop", ""), "platform": result.get("platform", channel),
+              "paste_required": bool(result.get("paste_required")), "paste_id": result.get("paste_item_id", ""),
+              "paste_status": result.get("paste_status", ""), "delivery": result.get("delivery", "auto_reply"),
+              "auto_sent": bool(result.get("auto_sent")), "agent_auto_send": bool(result.get("agent_auto_send"))})
 
 # ---------------- 种子数据 ----------------
 SEED_FAQS = [
@@ -948,6 +1354,9 @@ def _mp_company_names():
 
 def _mp_handoff_view(item, detail=False):
     names = _mp_company_names()
+    paste_items = [paste_view(i) for i in load_paste_items()
+                   if i.get("handoff_id") == item.get("id") or (i.get("session") == item.get("session") and i.get("question") == item.get("question"))]
+    pending_paste = [i for i in paste_items if i["status"] == "pending"]
     v = {"id": item["id"], "time": item.get("time",""), "session": item.get("session",""),
          "channel": item.get("channel","web"), "question": item.get("question",""),
          "summary": (item.get("question") or "")[:60], "mode": item.get("mode",""),
@@ -956,13 +1365,18 @@ def _mp_handoff_view(item, detail=False):
          "company_id": item.get("company_id","default"),
          "company_name": names.get(item.get("company_id","default"), item.get("company_id","default")),
          "wait_min": _mp_wait_min(item), "manual_reply": item.get("manual_reply",""),
-         "replies": item.get("replies", []), "handled_at": item.get("handled_at","")}
+         "replies": item.get("replies", []), "handled_at": item.get("handled_at",""),
+         "handled_via": item.get("handled_via",""), "paste_id": item.get("paste_id",""),
+         "paste_items": paste_items, "paste_pending": len(pending_paste),
+         "agent_auto_send": agent_auto_send(item.get("company_id","default"))}
     if detail:
         v["messages"] = _mp_session_messages(item.get("session",""), item)
     return v
 
 def _mp_session_messages(session, handoff=None):
     msgs = []
+    paste_by_id = {i["id"]: i for i in load_paste_items()}
+    seen_paste = set()
     if os.path.exists(LOG_PATH):
         for ln in open(LOG_PATH, encoding="utf-8").read().strip().splitlines():
             try: l = json.loads(ln)
@@ -970,13 +1384,42 @@ def _mp_session_messages(session, handoff=None):
             if l.get("session") != session: continue
             if l.get("q"): msgs.append({"role":"customer","text":l["q"],"time":l.get("time",""),
                                         "source_label":"客户","agent":None,"agent_name":""})
-            if l.get("a"):
-                pid = l.get("provider_id") or next((p["id"] for p in CFG["providers"] if p.get("name")==l.get("provider")), None)
-                is_ag = bool(l.get("agent")) or (pid and any(p["id"]==pid and is_agent_provider(p) for p in CFG["providers"]))
+            pid = l.get("provider_id") or next((p["id"] for p in CFG["providers"] if p.get("name")==l.get("provider")), None)
+            is_ag = bool(l.get("agent")) or (pid and any(p["id"]==pid and is_agent_provider(p) for p in CFG["providers"]))
+            paste_id = l.get("paste_id", "")
+            if paste_id and paste_id in paste_by_id:
+                item = paste_by_id[paste_id]
+                seen_paste.add(paste_id)
+                pv = paste_view(item)
+                role = "ai" if item.get("status") == "sent" else "paste"
+                label = pv["source_label"] or source_label_of(l.get("mode",""), l.get("provider") or "", pid or "")
+                if item.get("status") != "sent":
+                    label = f"待粘贴 · {pv['agent_name'] or pv['source_label'] or '智能体'}"
+                msgs.append({"role": role, "text": pv["result"], "time": pv["time"], "mode": l.get("mode",""),
+                             "source_label": label, "agent": pv["agent_id"] or (pid if is_ag else None),
+                             "agent_name": pv["agent_name"], "paste_id": paste_id,
+                             "paste_status": pv["status"], "paste_status_label": pv["status_label"],
+                             "delivery": pv["delivery"], "auto_sent": pv["auto_sent"],
+                             "shop": pv["shop"], "platform": pv["platform"],
+                             "customer_reply": l.get("a","")})
+            elif l.get("a"):
                 msgs.append({"role":"ai","text":l["a"],"time":l.get("time",""),"mode":l.get("mode",""),
                              "source_label": l.get("source_label") or source_label_of(l.get("mode",""), l.get("provider") or "", pid or ""),
                              "agent": (pid if is_ag else None),
-                             "agent_name": (l.get("agent_name") or (l.get("provider") or "") if is_ag else "")})
+                             "agent_name": (l.get("agent_name") or (l.get("provider") or "") if is_ag else ""),
+                             "paste_id": paste_id, "paste_status": l.get("paste_status",""),
+                             "delivery": l.get("delivery","auto_reply"), "auto_sent": bool(l.get("auto_sent"))})
+    for item in load_paste_items():
+        if item.get("session") != session or item.get("id") in seen_paste:
+            continue
+        pv = paste_view(item)
+        msgs.append({"role": "ai" if item.get("status") == "sent" else "paste", "text": pv["result"],
+                     "time": pv["time"], "mode": "agent-auto" if item.get("status") == "sent" else "agent-paste",
+                     "source_label": pv["source_label"] or (f"待粘贴 · {pv['agent_name']}" if item.get("status") != "sent" else f"智能体自动外发 · {pv['agent_name']}"),
+                     "agent": pv["agent_id"], "agent_name": pv["agent_name"], "paste_id": pv["id"],
+                     "paste_status": pv["status"], "paste_status_label": pv["status_label"],
+                     "delivery": pv["delivery"], "auto_sent": pv["auto_sent"],
+                     "shop": pv["shop"], "platform": pv["platform"]})
     if handoff:
         for r in handoff.get("replies", []):
             msgs.append({"role":"staff","text":r.get("text",""),"time":r.get("time",""),"by":r.get("by",""),
@@ -1004,11 +1447,18 @@ def _mp_conversations(user):
             if l.get("q"): g["last_q"] = l["q"][:60]
             g["last_time"] = l.get("time",""); g["last_handoff"] = bool(l.get("handoff"))
     hos = {i.get("session"): i for i in load_handoffs() if i.get("status")=="pending"}
+    paste_by_session = {}
+    for i in load_paste_items():
+        paste_by_session.setdefault(i.get("session",""), []).append(i)
     out = []
     for g in groups.values():
         h = hos.get(g["session"])
+        pastes = paste_by_session.get(g["session"], [])
         g["pending"] = bool(h); g["handoff_id"] = h["id"] if h else ""
         g["assignee"] = h.get("assignee","") if h else ""
+        g["paste_pending"] = sum(1 for i in pastes if i.get("status","pending")=="pending")
+        g["paste_sent"] = sum(1 for i in pastes if i.get("status")=="sent")
+        g["agent_auto_send"] = agent_auto_send(g["company_id"])
         out.append(g)
     out.sort(key=lambda x: x["last_time"], reverse=True)
     return out[:100]
@@ -1020,14 +1470,20 @@ def _mp_home(user):
     if allowed is not None:
         comps = [c for c in comps if c["id"] in allowed]
     mine = [i for i in load_handoffs() if i.get("status")=="pending" and (allowed is None or i.get("company_id","default") in allowed)]
+    paste_items = [i for i in load_paste_items() if allowed is None or i.get("company_id","default") in allowed]
+    pc = paste_counts(paste_items)
     return {"brain": brain_block(),
             "today_chats": st["today_chats"], "auto_rate": st["auto_rate"],
             "handoffs_today": st["handoffs_today"], "pending": len(mine),
             "my_pending": sum(1 for i in mine if i.get("assignee")==user["username"]),
             "unclaimed": sum(1 for i in mine if not i.get("assignee")),
+            "paste_pending": pc["pending"], "paste_counts": pc, "paste": pc,
+            "agent_auto_send_by_company": agent_auto_send_map(),
             "avg_latency_ms": st["avg_latency_ms"], "trend": st["trend"],
             "companies": [{"id":c["id"],"name":c.get("name",c["id"]),"today_chats":c.get("today_chats",0),
-                           "pending_handoffs":c.get("pending_handoffs",0)} for c in comps],
+                           "pending_handoffs":c.get("pending_handoffs",0),
+                           "paste_pending": sum(1 for i in paste_items if i.get("status","pending")=="pending" and i.get("company_id","default")==c["id"]),
+                           "agent_auto_send": agent_auto_send(c["id"])} for c in comps],
             "user": public_user(user)}
 
 class Handler(BaseHTTPRequestHandler):
@@ -1069,9 +1525,9 @@ class Handler(BaseHTTPRequestHandler):
         if user["role"] == "admin":
             return user, False
         # 员工可访问清单
-        allowed_get = ("/api/admin/dashboard", "/api/admin/stats", "/api/admin/kb", "/api/admin/handoffs", "/api/admin/me", "/api/admin/faq/template.csv", "/api/admin/faq/template.xlsx", "/api/admin/dict", "/api/admin/companies", "/api/admin/folders")
-        allowed_post = ("/api/admin/handoffs/handle", "/api/admin/handoffs/claim", "/api/admin/presence", "/api/admin/kb/ocr", "/api/admin/dict/test")
-        if path in allowed_get or path in allowed_post or path.startswith("/api/admin/export/"):
+        allowed_get = ("/api/admin/dashboard", "/api/admin/stats", "/api/admin/kb", "/api/admin/handoffs", "/api/admin/me", "/api/admin/faq/template.csv", "/api/admin/faq/template.xlsx", "/api/admin/dict", "/api/admin/companies", "/api/admin/folders", "/api/admin/paste")
+        allowed_post = ("/api/admin/handoffs/handle", "/api/admin/handoffs/claim", "/api/admin/presence", "/api/admin/kb/ocr", "/api/admin/dict/test", "/api/admin/suggest", "/api/admin/agents/generate", "/api/admin/paste/create", "/api/admin/paste/done", "/api/admin/paste/ignore")
+        if path in allowed_get or path in allowed_post or path.startswith("/api/admin/export/") or path.startswith("/api/admin/paste/"):
             return user, False
         if path in ("/api/admin/kb/upload", "/api/admin/kb/delete", "/api/admin/faq", "/api/admin/kb/reindex-vectors", "/api/admin/kb/add-text", "/api/admin/faq/import", "/api/admin/folders") and CFG.get("employee_kb_edit"):
             return user, False
@@ -1154,9 +1610,19 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, **slim})
             if path == "/api/mp/agent":
                 return self._send(200, {"ok": True, "version": APP_VERSION,
-                                        "can_switch": mu.get("role") == "admin", **agent_status()})
+                                        "can_switch": mu.get("role") == "admin", **agent_status(qp("company_id") or qp("company"))})
             if path == "/api/mp/agents":
-                return self._send(200, mp_agents_payload())
+                return self._send(200, mp_agents_payload(qp("company_id") or qp("company")))
+            if path == "/api/mp/paste":
+                cid = qp("company_id") or qp("company")
+                if cid and not user_can_company(mu, COMPANIES.resolve(cid)):
+                    return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
+                items = _paste_visible_items(mu, company_id=cid, shop=qp("shop"),
+                                             platform=qp("platform"), status=qp("status", "pending"))
+                all_items = _paste_visible_items(mu, company_id=cid, shop=qp("shop"), platform=qp("platform"), status="all")
+                return self._send(200, {"ok": True, "items": [paste_view(i) for i in reversed(items[-200:])],
+                                        "counts": paste_counts(all_items), "paste_pending": paste_counts(all_items)["pending"],
+                                        "agent_auto_send_by_company": agent_auto_send_map()})
             if path == "/api/mp/users":
                 if mu.get("role") != "admin":
                     return self._send(403, {"ok": False, "error": "仅管理员可查看员工管理"})
@@ -1241,7 +1707,13 @@ class Handler(BaseHTTPRequestHandler):
             names = {c["id"]: c["name"] for c in COMPANIES.companies}
             for i in items:
                 i["company_name"] = names.get(i.get("company_id", "default"), i.get("company_id", "default"))
+                linked = [paste_view(p) for p in load_paste_items()
+                          if p.get("handoff_id") == i.get("id") or (p.get("session") == i.get("session") and p.get("question") == i.get("question"))]
+                i["paste_items"] = linked
+                i["paste_pending"] = sum(1 for p in linked if p["status"] == "pending")
+                i["agent_auto_send"] = agent_auto_send(i.get("company_id", "default"))
             return self._send(200, {"pending": sum(1 for i in items if i["status"] == "pending"),
+                                    "paste_pending": paste_counts([p for p in load_paste_items() if allowed is None or p.get("company_id", "default") in allowed])["pending"],
                                     "items": list(reversed(items[-200:]))})
         if path == "/api/admin/me":
             return self._send(200, {"user": public_user(user) if user else None})
@@ -1370,11 +1842,31 @@ class Handler(BaseHTTPRequestHandler):
                 s["companies"] = [c for c in s.get("companies", []) if c["id"] in allowed]
                 s["company_count"] = len(s["companies"])
                 s["pending_handoffs"] = sum(c["pending_handoffs"] for c in s["companies"])
+                s["paste_counts"] = paste_counts([i for i in load_paste_items() if i.get("company_id", "default") in allowed])
+                s["paste_pending"] = s["paste_counts"]["pending"]
+                s["agent_auto_send_by_company"] = {cid: agent_auto_send(cid) for cid in allowed}
             return self._send(200, s)
         if path == "/openapi.json":
             return self._send(200, openapi_spec())
         if path == "/docs":
             return self._send(200, DOCS_HTML, "text/html; charset=utf-8")
+        if path == "/api/admin/paste":
+            q = parse_qs(urlparse(self.path).query)
+            def qp(k, d=""): return q.get(k, [d])[0]
+            cid = qp("company_id") or qp("company")
+            if cid and not user_can_company(user, COMPANIES.resolve(cid)):
+                return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
+            items = _paste_visible_items(user, company_id=cid, shop=qp("shop"),
+                                         platform=qp("platform"), status=qp("status", "pending"))
+            all_items = _paste_visible_items(user, company_id=cid, shop=qp("shop"), platform=qp("platform"), status="all")
+            comps = COMPANIES.list_with_counts()
+            allowed = user_companies(user)
+            if allowed is not None:
+                comps = [c for c in comps if c["id"] in allowed]
+            return self._send(200, {"ok": True, "items": [paste_view(i) for i in reversed(items[-200:])],
+                                    "counts": paste_counts(all_items), "paste_pending": paste_counts(all_items)["pending"],
+                                    "companies": comps, "agent": agent_status(cid),
+                                    "agent_auto_send_by_company": agent_auto_send_map()})
         if path == "/api/admin/agent":
             return self._send(200, {"api_keys": public_config().get("api_keys", []),
                                     "events": CFG.get("events", {}), "mcp_tools": CFG.get("mcp_tools", []),
@@ -1396,6 +1888,9 @@ class Handler(BaseHTTPRequestHandler):
                 text, _results = conn.handle_callback(q.get("msg_signature", [""])[0],
                                                       q.get("timestamp", [""])[0],
                                                       q.get("nonce", [""])[0], raw)
+                for _r in _results or []:
+                    if _r.get("delivery") == "agent_auto_send" and _r.get("paste_item_id") and _r.get("send_result"):
+                        mark_agent_send_result(_r["paste_item_id"], _r["send_result"])
                 return self._send(200, text, "text/plain; charset=utf-8")
             except Exception as e:
                 return self._send(403, {"error": str(e)})
@@ -1409,7 +1904,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(403, {"ok": False, "error": "Webhook 连接器未启用"})
             if not conn.check_token(self.headers.get("X-Connector-Token", "")):
                 return self._send(401, {"ok": False, "error": "令牌错误"})
-            return self._send(200, conn.handle_webhook(body))
+            out = conn.handle_webhook(body)
+            if out.get("delivery") == "agent_auto_send" and out.get("paste_item_id") and out.get("send_result"):
+                item = mark_agent_send_result(out["paste_item_id"], out["send_result"])
+                if item:
+                    out["paste_status"] = item.get("status", "")
+                    out["auto_sent"] = bool(item.get("auto_sent"))
+                    out["delivery"] = item.get("delivery", out.get("delivery", ""))
+            return self._send(200, out)
         if path == "/api/admin/connectors":
             with LOCK:
                 old = CFG.get("connectors", {})
@@ -1461,9 +1963,18 @@ class Handler(BaseHTTPRequestHandler):
             fid = body.get("folder_id")
             r = reply(body.get("message", ""), body.get("session_id", "default"), body.get("channel", "web"),
                       company_id=cid_req, folder_id=fid,
-                      include_subtree=body.get("include_subtree", True) is not False)
+                      include_subtree=body.get("include_subtree", True) is not False,
+                      shop=body.get("shop", ""), platform=body.get("platform", ""),
+                      context_note=body.get("context_note", ""),
+                      created_by=cu["username"] if cu else "api")
             if not CFG.get("show_sources", True):
                 r = dict(r); r["sources"] = []
+            if r.get("paste_item_id"):
+                if cu:
+                    r = dict(r); r["paste_item"] = paste_view(_paste_item_by_id(r["paste_item_id"]))
+                else:
+                    # API Key 调用方只拿到客户可见回复与待粘贴编号，智能体原文留在后台待粘贴队列。
+                    r = dict(r); r.pop("agent_result", None); r.pop("suggestion", None)
             return self._send(200, r)
         if path == "/api/dict/lookup":
             if not api_key_ok(self) and not current_user(self):
@@ -1742,11 +2253,118 @@ class Handler(BaseHTTPRequestHandler):
                     aid = ag.get("current_agent_id", "")
                     if aid and aid not in {p["id"] for p in agent_providers()}:
                         return self._send(400, {"ok": False, "error": "该 id 不是 Agent 智能体提供方"})
-                    CFG["agent"] = {"brain_mode": bool(ag.get("brain_mode", False)), "current_agent_id": aid}
+                    old_ag = dict(CFG.get("agent") or {})
+                    old_ag.update({"brain_mode": bool(ag.get("brain_mode", False)), "current_agent_id": aid})
+                    if "auto_send_default" in ag:
+                        old_ag["auto_send_default"] = bool(ag.get("auto_send_default"))
+                    if isinstance(ag.get("auto_send_by_company"), dict):
+                        old_ag["auto_send_by_company"] = {COMPANIES.resolve(k): bool(v) for k, v in ag["auto_send_by_company"].items()}
+                    CFG["agent"] = old_ag
                     if user:
                         audit(user["username"], "agent.settings", f"current={aid} brain={CFG['agent']['brain_mode']}")
                 save_config(CFG)
             return self._send(200, {"ok": True, "agent": agent_status()})
+        if path == "/api/admin/agents/autosend":
+            if user.get("role") != "admin":
+                return self._send(403, {"ok": False, "error": "仅管理员可设置智能体自动外发"})
+            cid_req = body.get("company_id") or body.get("company") or ""
+            with LOCK:
+                cid, enabled = set_agent_auto_send(bool(body.get("enabled", False)), cid_req or None)
+            audit(user["username"], "agent.autosend", f"company={cid or 'default'} enabled={enabled}")
+            return self._send(200, {"ok": True, "company_id": cid, "auto_send": enabled,
+                                    "auto_send_default": bool((CFG.get("agent") or {}).get("auto_send_default", False)),
+                                    "auto_send_by_company": agent_auto_send_map(),
+                                    "agent": agent_status(cid or None)})
+        if path == "/api/admin/agents/generate":
+            qtext = (body.get("question") or body.get("message") or "").strip()
+            if not qtext:
+                return self._send(400, {"ok": False, "error": "客户问题为空"})
+            cid_req = body.get("company_id") or body.get("company") or None
+            if cid_req and not user_can_company(user, COMPANIES.resolve(cid_req)):
+                return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
+            aid = body.get("agent_id", "") or (current_agent() or {}).get("id", "")
+            if not aid:
+                return self._send(400, {"ok": False, "error": "请先在 Agent智能体 页设置当前智能体"})
+            r = reply(qtext, body.get("session_id") or f"admin-agent:{user['username']}", body.get("channel", "admin-agent"),
+                      company_id=cid_req, record=False, shop=body.get("shop", ""),
+                      platform=body.get("platform", ""), context_note=body.get("context_note", ""),
+                      force_agent_id=aid, agent_only=True, created_by=user["username"])
+            if not r.get("agent_result"):
+                return self._send(502, {"ok": False, "error": r.get("agent_error") or "智能体未生成可用结果",
+                                        "mode": r.get("mode", ""), "handoff": r.get("handoff", False)})
+            agent = agent_provider_by_id(aid) or {}
+            item = create_paste_item(qtext, r["agent_result"], company_id=r["company_id"],
+                                     shop=body.get("shop", ""), platform=body.get("platform", ""),
+                                     channel=body.get("channel", "admin-agent"), session_id=body.get("session_id", ""),
+                                     agent=agent, source_type="agent", source_label=r.get("source_label", ""),
+                                     sources=r.get("sources", []), context_note=body.get("context_note", ""),
+                                     created_by=user["username"])
+            audit(user["username"], "agent.generate", f"{aid} paste={item['id']} shop={item['shop']}")
+            return self._send(200, {"ok": True, "paste_item": paste_view(item), "item": paste_view(item),
+                                    "agent_result": r["agent_result"], "suggestion": r["agent_result"],
+                                    "mode": r.get("mode", ""), "source_label": r.get("source_label", ""),
+                                    "agent_auto_send": agent_auto_send(r["company_id"]),
+                                    "note": "手动调用生成已存入待粘贴；自动外发开关只影响客户会话中的智能体大脑结果。"})
+        if path == "/api/admin/paste/create":
+            qtext = (body.get("question") or "").strip()
+            text = (body.get("result") or body.get("agent_result") or body.get("text") or "").strip()
+            if not qtext or not text:
+                return self._send(400, {"ok": False, "error": "客户问题和生成结果不能为空"})
+            cid_req = body.get("company_id") or body.get("company") or None
+            if cid_req and not user_can_company(user, COMPANIES.resolve(cid_req)):
+                return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
+            cid = COMPANIES.resolve(cid_req or "default")
+            aid = body.get("agent_id", "")
+            agent = agent_provider_by_id(aid) if aid else {}
+            item = create_paste_item(qtext, text, company_id=cid, shop=body.get("shop", ""),
+                                     platform=body.get("platform", ""), channel=body.get("channel", "admin"),
+                                     session_id=body.get("session_id", ""), agent=agent,
+                                     source_type=body.get("source_type", "agent" if aid else "suggest"),
+                                     source_label=body.get("source_label", ""), sources=body.get("sources", []),
+                                     context_note=body.get("context_note", ""), created_by=user["username"])
+            audit(user["username"], "paste.create", item["id"])
+            return self._send(200, {"ok": True, "paste_item": paste_view(item), "item": paste_view(item)})
+        if path in ("/api/admin/paste/done", "/api/admin/paste/ignore"):
+            status = "done" if path.endswith("/done") else "ignored"
+            item, err = update_paste_status(body.get("id", ""), status, user)
+            if err:
+                return self._send(400, {"ok": False, "error": err})
+            audit(user["username"], f"paste.{status}", item["id"])
+            return self._send(200, {"ok": True, "paste_item": paste_view(item), "item": paste_view(item),
+                                    "counts": paste_counts(_paste_visible_items(user, status="all"))})
+        if path == "/api/admin/suggest":
+            qtext = (body.get("question") or body.get("message") or "").strip()
+            if not qtext:
+                return self._send(400, {"ok": False, "error": "客户问题为空"})
+            cid_req = body.get("company_id") or body.get("company") or None
+            if cid_req and not user_can_company(user, COMPANIES.resolve(cid_req)):
+                return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
+            r = reply(qtext, body.get("session_id") or f"admin-suggest:{user['username']}", body.get("channel", "semi-auto"),
+                      company_id=cid_req, record=False, shop=body.get("shop", ""),
+                      platform=body.get("platform", ""), context_note=body.get("context_note", ""),
+                      created_by=user["username"])
+            suggestion = r.get("suggestion") or r.get("agent_result") or r.get("reply", "")
+            paste_item = None
+            if body.get("save_to_paste"):
+                if r.get("mode") in ("handoff", "sensitive", "user-request", "agent-error") or not suggestion:
+                    return self._send(400, {"ok": False, "error": "当前结果需要人工处理，不能存入待粘贴"})
+                agent = agent_provider_by_id(r.get("agent") or "") if r.get("agent") else {}
+                item = create_paste_item(qtext, suggestion, company_id=r["company_id"], shop=body.get("shop", ""),
+                                         platform=body.get("platform", ""), channel=body.get("channel", "semi-auto"),
+                                         session_id=body.get("session_id", ""), agent=agent,
+                                         source_type="agent" if r.get("agent") else "suggest",
+                                         source_label=r.get("source_label", ""), sources=r.get("sources", []),
+                                         context_note=body.get("context_note", ""), created_by=user["username"])
+                paste_item = paste_view(item)
+                audit(user["username"], "suggest.save_paste", item["id"])
+            return self._send(200, {"ok": True, "suggestion": suggestion, "reply": r.get("reply", ""),
+                                    "agent_result": r.get("agent_result", ""), "mode": r.get("mode", ""),
+                                    "source_label": r.get("source_label", ""), "agent": r.get("agent"),
+                                    "agent_name": r.get("agent_name", ""), "provider": r.get("provider"),
+                                    "provider_id": r.get("provider_id"), "handoff": r.get("handoff", False),
+                                    "paste_required": r.get("paste_required", False),
+                                    "delivery": r.get("delivery", "auto_reply"), "sources": r.get("sources", [])[:3],
+                                    "company_id": r.get("company_id"), "paste_item": paste_item})
 
         # ---- 小程序 POST ----
         if path == "/api/mp/login":
@@ -1799,8 +2417,14 @@ class Handler(BaseHTTPRequestHandler):
                         ag["current_agent_id"] = aid
                     elif action == "set_brain":
                         ag["brain_mode"] = bool(body.get("brain_mode", False))
+                    elif action == "set_autosend":
+                        cid_req = body.get("company_id") or body.get("company") or ""
+                        if cid_req:
+                            ag.setdefault("auto_send_by_company", {})[COMPANIES.resolve(cid_req)] = bool(body.get("enabled", False))
+                        else:
+                            ag["auto_send_default"] = bool(body.get("enabled", False))
                     else:
-                        return self._send(400, {"ok": False, "error": "未知 action（set_current / set_brain）"})
+                        return self._send(400, {"ok": False, "error": "未知 action（set_current / set_brain / set_autosend）"})
                     CFG["agent"] = ag
                     save_config(CFG)
                 audit(mu["username"], "mp.agent." + action, str(body.get("id", ag.get("brain_mode"))))
@@ -1823,7 +2447,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(200, {"ok": True, "current_agent": aid, "brain_label": brain_label()})
             if path == "/api/mp/agents/brain":
                 if mu.get("role") != "admin":
-                    return self._send(403, {"ok": False, "error": "仅管理员可切换回复大脑"})
+                    return self._send(403, {"ok": False, "error": "仅管理员可切换生成方式"})
                 with LOCK:
                     ag = dict(CFG.get("agent") or {"brain_mode": False, "current_agent_id": ""})
                     ag["brain_mode"] = bool(body.get("enabled", False))
@@ -1840,20 +2464,103 @@ class Handler(BaseHTTPRequestHandler):
                 GW.record_test(p, bool(r.get("ok")), r.get("latency_ms", 0), r.get("error", ""))
                 return self._send(200, {"ok": True, "connected": bool(r.get("ok")),
                                         "latency_ms": r.get("latency_ms", 0), "error": r.get("error", "")})
+            if path == "/api/mp/agents/autosend":
+                if mu.get("role") != "admin":
+                    return self._send(403, {"ok": False, "error": "仅管理员可设置智能体自动外发"})
+                cid_req = body.get("company_id") or body.get("company") or ""
+                with LOCK:
+                    cid, enabled = set_agent_auto_send(bool(body.get("enabled", False)), cid_req or None)
+                audit(mu["username"], "mp.agents.autosend", f"company={cid or 'default'} enabled={enabled}")
+                return self._send(200, {"ok": True, "company_id": cid, "auto_send": enabled,
+                                        "auto_send_default": bool((CFG.get("agent") or {}).get("auto_send_default", False)),
+                                        "auto_send_by_company": agent_auto_send_map(),
+                                        "brain_label": brain_label(cid or None)})
+            if path == "/api/mp/agents/generate":
+                qtext = (body.get("question") or body.get("message") or "").strip()
+                if not qtext:
+                    return self._send(400, {"ok": False, "error": "客户问题为空"})
+                cid_req = body.get("company_id") or body.get("company") or None
+                if cid_req and not user_can_company(mu, COMPANIES.resolve(cid_req)):
+                    return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
+                aid = body.get("agent_id", "") or (current_agent() or {}).get("id", "")
+                if not aid:
+                    return self._send(400, {"ok": False, "error": "请先设置当前智能体"})
+                r = reply(qtext, body.get("session_id") or f"mp-agent:{mu['username']}", body.get("channel", "mp-agent"),
+                          company_id=cid_req, record=False, shop=body.get("shop", ""),
+                          platform=body.get("platform", ""), context_note=body.get("context_note", ""),
+                          force_agent_id=aid, agent_only=True, created_by=mu["username"])
+                if not r.get("agent_result"):
+                    return self._send(502, {"ok": False, "error": r.get("agent_error") or "智能体未生成可用结果"})
+                item = create_paste_item(qtext, r["agent_result"], company_id=r["company_id"],
+                                         shop=body.get("shop", ""), platform=body.get("platform", ""),
+                                         channel=body.get("channel", "mp-agent"), session_id=body.get("session_id", ""),
+                                         agent=agent_provider_by_id(aid) or {}, source_type="agent",
+                                         source_label=r.get("source_label", ""), sources=r.get("sources", []),
+                                         context_note=body.get("context_note", ""), created_by=mu["username"])
+                audit(mu["username"], "mp.agent.generate", item["id"])
+                return self._send(200, {"ok": True, "paste_item": paste_view(item), "item": paste_view(item),
+                                        "agent_result": r["agent_result"], "suggestion": r["agent_result"]})
+            if path.startswith("/api/mp/paste/") and (path.endswith("/done") or path.endswith("/ignore")):
+                paste_id = path.split("/")[4] if len(path.split("/")) > 4 else ""
+                status = "done" if path.endswith("/done") else "ignored"
+                item, err = update_paste_status(paste_id, status, mu)
+                if err:
+                    return self._send(400, {"ok": False, "error": err})
+                audit(mu["username"], f"mp.paste.{status}", item["id"])
+                return self._send(200, {"ok": True, "paste_item": paste_view(item), "item": paste_view(item),
+                                        "counts": paste_counts(_paste_visible_items(mu, status="all"))})
+            if path == "/api/mp/paste":
+                qtext = (body.get("question") or "").strip()
+                text = (body.get("result") or body.get("agent_result") or body.get("text") or "").strip()
+                if not qtext or not text:
+                    return self._send(400, {"ok": False, "error": "客户问题和生成结果不能为空"})
+                cid_req = body.get("company_id") or body.get("company") or None
+                if cid_req and not user_can_company(mu, COMPANIES.resolve(cid_req)):
+                    return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
+                cid = COMPANIES.resolve(cid_req or "default")
+                aid = body.get("agent_id", "")
+                item = create_paste_item(qtext, text, company_id=cid, shop=body.get("shop", ""),
+                                         platform=body.get("platform", ""), channel=body.get("channel", "mp"),
+                                         session_id=body.get("session_id", ""),
+                                         agent=agent_provider_by_id(aid) if aid else {},
+                                         source_type=body.get("source_type", "agent" if aid else "suggest"),
+                                         source_label=body.get("source_label", ""), sources=body.get("sources", []),
+                                         context_note=body.get("context_note", ""), created_by=mu["username"])
+                audit(mu["username"], "mp.paste.create", item["id"])
+                return self._send(200, {"ok": True, "paste_item": paste_view(item), "item": paste_view(item)})
             if path == "/api/mp/suggest":
                 qtext = (body.get("question") or body.get("message") or "").strip()
                 if not qtext: return self._send(400, {"ok": False, "error": "问题为空"})
                 cid_req = body.get("company_id") or None
                 if cid_req and not user_can_company(mu, COMPANIES.resolve(cid_req)):
                     return self._send(403, {"ok": False, "error": "该账号未被分配此公司"})
-                r = reply(qtext, body.get("session_id","mp-suggest"), "mp", company_id=cid_req, record=False)
+                r = reply(qtext, body.get("session_id","mp-suggest"), "mp", company_id=cid_req, record=False,
+                          shop=body.get("shop", ""), platform=body.get("platform", ""),
+                          context_note=body.get("context_note", ""), created_by=mu["username"])
                 _stamp_source(r)
-                return self._send(200, {"ok": True, "suggestion": r["reply"], "mode": r["mode"],
+                suggestion = r.get("suggestion") or r.get("agent_result") or r["reply"]
+                paste_item = None
+                if body.get("save_to_paste"):
+                    if r.get("mode") in ("handoff", "sensitive", "user-request", "agent-error") or not suggestion:
+                        return self._send(400, {"ok": False, "error": "当前结果需要人工处理，不能存入待粘贴"})
+                    item = create_paste_item(qtext, suggestion, company_id=r["company_id"], shop=body.get("shop", ""),
+                                             platform=body.get("platform", ""), channel="mp",
+                                             session_id=body.get("session_id", ""),
+                                             agent=agent_provider_by_id(r.get("agent") or "") if r.get("agent") else {},
+                                             source_type="agent" if r.get("agent") else "suggest",
+                                             source_label=r.get("source_label", ""), sources=r.get("sources", []),
+                                             context_note=body.get("context_note", ""), created_by=mu["username"])
+                    paste_item = paste_view(item)
+                    audit(mu["username"], "mp.suggest.save_paste", item["id"])
+                return self._send(200, {"ok": True, "suggestion": suggestion, "reply": r["reply"],
+                                        "agent_result": r.get("agent_result", ""), "mode": r["mode"],
                                         "source_label": r.get("source_label", ""),
                                         "agent": r.get("agent"), "agent_name": r.get("agent_name", ""),
                                         "provider": r.get("provider"), "provider_id": r.get("provider_id"),
-                                        "handoff": r["handoff"], "sources": r["sources"][:3],
-                                        "company_id": r["company_id"]})
+                                        "handoff": r["handoff"], "paste_required": r.get("paste_required", False),
+                                        "delivery": r.get("delivery", "auto_reply"), "auto_sent": r.get("auto_sent", False),
+                                        "sources": r["sources"][:3], "company_id": r["company_id"],
+                                        "paste_item": paste_item})
             if path in ("/api/mp/handoffs/claim", "/api/mp/handoffs/reply", "/api/mp/handoffs/close"):
                 items = load_handoffs()
                 target = next((i for i in items if i["id"]==body.get("id")), None)
@@ -2038,19 +2745,21 @@ def make_faq_template_xlsx():
     return buf.getvalue()
 
 def openapi_spec():
-    return {"openapi": "3.0.3", "info": {"title": "晓寒AI回复系统 API", "version": "1.5.0",
-            "description": "AI 自动回复引擎：知识库检索 + 多模型网关 + 晓寒词典中英切换 + 转人工。鉴权：请求头 X-API-Key（后台生成）。"},
+    return {"openapi": "3.0.3", "info": {"title": "晓寒AI回复系统 API", "version": "1.5.1",
+            "description": "AI 回复引擎：知识库检索 + 大模型自动回复 + Agent智能体双模式（默认待粘贴，公司开启自动外发后经连接器发送并留记录）+ 晓寒词典中英切换 + 转人工。鉴权：请求头 X-API-Key（后台生成）。"},
         "servers": [{"url": "http://127.0.0.1:8765"}],
         "components": {"securitySchemes": {"ApiKeyAuth": {"type": "apiKey", "in": "header", "name": "X-API-Key"}}},
         "paths": {
-            "/api/chat": {"post": {"summary": "生成回复", "security": [{"ApiKeyAuth": []}],
+            "/api/chat": {"post": {"summary": "生成客户可见回复（智能体待粘贴模式下 reply 只是等待语，智能体原文进待粘贴队列）", "security": [{"ApiKeyAuth": []}],
                 "requestBody": {"content": {"application/json": {"schema": {"type": "object",
                     "properties": {"message": {"type": "string"}, "session_id": {"type": "string"}, "channel": {"type": "string"},
                         "company_id": {"type": "string", "description": "公司 id（默认 default；连接器可绑定）"},
+                        "shop": {"type": "string", "description": "店铺名（待粘贴/发送记录）"},
+                        "platform": {"type": "string", "description": "平台名（待粘贴/发送记录）"},
                         "folder_id": {"type": "string", "description": "检索范围文件夹 id（空=未分类，不传=全公司）"},
-                        "include_subtree": {"type": "boolean", "default": true}},
+                        "include_subtree": {"type": "boolean", "default": True}},
                     "required": ["message"]}}}},
-                "responses": {"200": {"description": "回复结果（reply/handoff/mode/sources）"}}}},
+                "responses": {"200": {"description": "回复结果（reply/customer_reply/handoff/mode/sources/delivery/paste_required/paste_item_id/auto_sent）"}}}},
             "/api/health": {"get": {"summary": "健康检查", "responses": {"200": {"description": "状态"}}}},
             "/api/dict/lookup": {"post": {"summary": "晓寒词典查词（中英双向）", "security": [{"ApiKeyAuth": []}],
                 "requestBody": {"content": {"application/json": {"schema": {"type": "object",
@@ -2074,14 +2783,24 @@ def openapi_spec():
             "/mcp": {"post": {"summary": "MCP JSON-RPC 入口（tools/list, tools/call 等）", "security": [{"ApiKeyAuth": []}],
                 "responses": {"200": {"description": "JSON-RPC 响应"}}}},
             "/api/admin/stats": {"get": {"summary": "仪表盘统计", "responses": {"200": {"description": "统计"}}}},
-            "/api/mp/agent": {"get": {"summary": "Agent智能体状态（当前智能体/可用列表/作大脑开关）", "responses": {"200": {"description": "智能体状态"}}},
-                "post": {"summary": "切换当前智能体/作大脑开关（仅管理员）", "responses": {"200": {"description": "更新后的状态"}}}},
-            "/api/mp/agents": {"get": {"summary": "小程序智能体契约：当前智能体/大脑标签/智能体与大模型列表（含连接状态）", "responses": {"200": {"description": "agents 列表"}}}},
+            "/api/mp/agent": {"get": {"summary": "Agent智能体状态（当前智能体/可用列表/生成模式/自动外发状态）", "responses": {"200": {"description": "智能体状态"}}},
+                "post": {"summary": "切换当前智能体/生成模式/自动外发（仅管理员）", "responses": {"200": {"description": "更新后的状态"}}}},
+            "/api/mp/agents": {"get": {"summary": "小程序智能体契约：当前智能体/生成标签/智能体与大模型列表/auto_send 状态", "responses": {"200": {"description": "agents 列表"}}}},
             "/api/mp/agents/select": {"post": {"summary": "小程序选择当前智能体（仅管理员）", "responses": {"200": {"description": "current_agent/brain_label"}}}},
-            "/api/mp/agents/brain": {"post": {"summary": "小程序切换回复大脑（仅管理员）", "responses": {"200": {"description": "brain_mode/brain_label"}}}},
+            "/api/mp/agents/brain": {"post": {"summary": "小程序切换生成模式（大模型自动回复/智能体生成，仅管理员）", "responses": {"200": {"description": "brain_mode/brain_label"}}}},
             "/api/mp/agents/test": {"post": {"summary": "小程序测试智能体/模型连接", "responses": {"200": {"description": "connected/latency_ms/error"}}}},
+            "/api/mp/agents/autosend": {"post": {"summary": "小程序设置智能体自动外发开关（仅管理员；company_id 可选，不传设全局默认）", "responses": {"200": {"description": "auto_send/auto_send_by_company"}}}},
+            "/api/mp/agents/generate": {"post": {"summary": "小程序调用智能体生成并存入待粘贴", "responses": {"200": {"description": "paste_item"}}}},
+            "/api/mp/paste": {"get": {"summary": "小程序待粘贴/发送记录列表（company/shop/platform/status 筛选）", "responses": {"200": {"description": "items/counts"}}},
+                "post": {"summary": "小程序把生成结果存入待粘贴", "responses": {"200": {"description": "paste_item"}}}},
+            "/api/mp/paste/{id}/done": {"post": {"summary": "小程序标记已粘贴", "responses": {"200": {"description": "paste_item"}}}},
+            "/api/mp/paste/{id}/ignore": {"post": {"summary": "小程序忽略待粘贴项", "responses": {"200": {"description": "paste_item"}}}},
+            "/api/admin/paste": {"get": {"summary": "后台待粘贴/发送记录列表（需登录）", "responses": {"200": {"description": "items/counts/agent"}}}},
+            "/api/admin/agents/autosend": {"post": {"summary": "后台设置智能体自动外发开关（仅管理员；按公司独立）", "responses": {"200": {"description": "auto_send/auto_send_by_company"}}}},
+            "/api/admin/agents/generate": {"post": {"summary": "后台调用智能体生成并存入待粘贴", "responses": {"200": {"description": "paste_item"}}}},
+            "/api/admin/suggest": {"post": {"summary": "后台话术助手生成（可 save_to_paste 存入待粘贴）", "responses": {"200": {"description": "suggestion/paste_item"}}}},
             "/api/admin/agent": {"get": {"summary": "智能体接入状态与 API Key", "responses": {"200": {"description": "状态"}}},
-                "post": {"summary": "保存智能体设置（current_agent_id/brain_mode）", "responses": {"200": {"description": "结果"}}}},
+                "post": {"summary": "保存智能体设置（current_agent_id/brain_mode/auto_send）", "responses": {"200": {"description": "结果"}}}},
         }}
 
 DOCS_HTML = """<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>晓寒AI回复系统 API 文档</title>
@@ -2113,7 +2832,7 @@ def main():
     print("可用模型：" + ("、".join(usable) if usable else "无（知识库模式运行，填 Key 或启动本地模型后自动启用）"))
     _cur = current_agent()
     print("可用智能体：" + ("、".join(usable_agents) if usable_agents else "无（在后台 Agent智能体 板块启用并测连接）")
-          + (f"；当前智能体：{_cur['name']}；作大脑：{'开' if CFG.get('agent',{}).get('brain_mode') else '关'}" if _cur else ""))
+          + (f"；当前智能体：{_cur['name']}；智能体生成：{'开' if CFG.get('agent',{}).get('brain_mode') else '关'}；自动外发：{agent_auto_send_map()}" if _cur else ""))
     try:
         server.serve_forever()
     except KeyboardInterrupt:

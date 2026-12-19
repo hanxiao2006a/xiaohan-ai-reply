@@ -5,15 +5,34 @@ JSON-RPC 2.0 手写实现（MCP 协议 2024-11-05），零第三方依赖。"""
 import base64, json, os, time
 
 TOOLS = [
-    {"name": "generate_reply", "description": "按知识库+模型为客户问题生成回复（完整回复引擎：FAQ→检索→模型→转人工判断）",
+    {"name": "generate_reply", "description": "按知识库+生成引擎处理客户问题。reply 永远是客户可见文本；智能体大脑且公司自动外发关闭时，智能体原文只进待粘贴队列，返回 paste_required/paste_item_id，不可把待粘贴结果当已发送回复。",
      "inputSchema": {"type": "object", "properties": {
          "message": {"type": "string", "description": "客户问题"},
          "session_id": {"type": "string", "description": "会话标识（可选）"},
          "channel": {"type": "string", "description": "渠道标识（可选，如 mcp/openclaw）"},
          "company_id": {"type": "string", "description": "公司 id（可选，默认 default；知识库按公司隔离）"},
+         "shop": {"type": "string", "description": "店铺名（可选，待粘贴/发送记录用）"},
+         "platform": {"type": "string", "description": "平台名（可选，如 淘宝/拼多多/微信客服）"},
          "folder_id": {"type": "string", "description": "检索范围文件夹 id（可选，不传=全公司）"},
          "include_subtree": {"type": "boolean", "default": True}},
          "required": ["message"]}},
+    {"name": "invoke_agent", "description": "调用指定 Agent智能体生成结果并存入待粘贴队列（员工复制粘贴到对应店铺；手动调用不自动外发）",
+     "inputSchema": {"type": "object", "properties": {
+         "message": {"type": "string", "description": "客户问题"},
+         "agent_id": {"type": "string", "description": "智能体 id（可选，默认当前智能体）"},
+         "company_id": {"type": "string"}, "shop": {"type": "string"}, "platform": {"type": "string"},
+         "context_note": {"type": "string"}, "session_id": {"type": "string"}},
+         "required": ["message"]}},
+    {"name": "list_paste_queue", "description": "列出智能体待粘贴/发送记录（可按公司/店铺/平台/状态筛选）",
+     "inputSchema": {"type": "object", "properties": {
+         "company_id": {"type": "string"}, "shop": {"type": "string"}, "platform": {"type": "string"},
+         "status": {"type": "string", "description": "pending/done/ignored/sent/all，默认 pending"},
+         "limit": {"type": "integer", "default": 50}}}},
+    {"name": "mark_paste", "description": "标记待粘贴项为已粘贴或已忽略（已粘贴表示员工已在店铺后台人工发送，不调用连接器）",
+     "inputSchema": {"type": "object", "properties": {
+         "paste_id": {"type": "string"}, "status": {"type": "string", "description": "done 或 ignored"},
+         "by": {"type": "string", "description": "处理人（可选）"}},
+         "required": ["paste_id", "status"]}},
     {"name": "search_kb", "description": "检索知识库，返回相关片段与来源（可按公司/文件夹范围）",
      "inputSchema": {"type": "object", "properties": {
          "query": {"type": "string"}, "top_k": {"type": "integer", "default": 4},
@@ -67,10 +86,45 @@ class MCPTools:
         if name == "generate_reply":
             r = e.reply(args.get("message", ""), args.get("session_id", "mcp"), args.get("channel", "mcp"),
                         company_id=args.get("company_id"), folder_id=args.get("folder_id"),
-                        include_subtree=args.get("include_subtree", True) is not False)
-            return {"reply": r["reply"], "handoff": r["handoff"], "mode": r["mode"],
-                    "provider": r["provider"], "model": r["model_used"], "company_id": r.get("company_id"),
+                        include_subtree=args.get("include_subtree", True) is not False,
+                        shop=args.get("shop", ""), platform=args.get("platform", ""), created_by="mcp")
+            return {"reply": r["reply"], "customer_reply": r.get("customer_reply", r["reply"]),
+                    "handoff": r["handoff"], "mode": r["mode"], "delivery": r.get("delivery", "auto_reply"),
+                    "paste_required": bool(r.get("paste_required")), "paste_item_id": r.get("paste_item_id", ""),
+                    "paste_status": r.get("paste_status", ""), "auto_sent": bool(r.get("auto_sent")),
+                    "agent_auto_send": bool(r.get("agent_auto_send")), "shop": r.get("shop", ""),
+                    "platform": r.get("platform", ""), "provider": r["provider"], "model": r["model_used"],
+                    "company_id": r.get("company_id"),
                     "sources": [{"doc": s["doc"], "chunk": s["idx"] + 1, "score": s["score"]} for s in r["sources"]]}
+        if name == "invoke_agent":
+            aid = args.get("agent_id", "") or (e.current_agent() or {}).get("id", "")
+            if not aid:
+                raise ValueError("未设置当前智能体")
+            r = e.reply(args.get("message", ""), args.get("session_id", "mcp-agent"), "mcp-agent",
+                        company_id=args.get("company_id"), record=False, shop=args.get("shop", ""),
+                        platform=args.get("platform", ""), context_note=args.get("context_note", ""),
+                        force_agent_id=aid, agent_only=True, created_by="mcp")
+            if not r.get("agent_result"):
+                raise ValueError(r.get("agent_error") or "智能体未生成可用结果")
+            item = e.create_paste_item(args.get("message", ""), r["agent_result"], company_id=r["company_id"],
+                                       shop=args.get("shop", ""), platform=args.get("platform", ""),
+                                       channel="mcp-agent", session_id=args.get("session_id", ""),
+                                       agent=e.agent_provider_by_id(aid) or {}, source_type="agent",
+                                       source_label=r.get("source_label", ""), sources=r.get("sources", []),
+                                       context_note=args.get("context_note", ""), created_by="mcp")
+            return {"ok": True, "paste_item": e.paste_view(item), "agent_result": r["agent_result"]}
+        if name == "list_paste_queue":
+            items = e._paste_visible_items(None, company_id=args.get("company_id", ""), shop=args.get("shop", ""),
+                                           platform=args.get("platform", ""), status=args.get("status", "pending"))
+            return {"items": [e.paste_view(i) for i in reversed(items[-int(args.get("limit", 50)):])],
+                    "counts": e.paste_counts(e._paste_visible_items(None, status="all")),
+                    "agent_auto_send_by_company": e.agent_auto_send_map()}
+        if name == "mark_paste":
+            user = {"username": args.get("by", "mcp"), "role": "admin"}
+            item, err = e.update_paste_status(args.get("paste_id", ""), args.get("status", ""), user)
+            if err:
+                raise ValueError(err)
+            return {"ok": True, "paste_item": e.paste_view(item)}
         if name == "search_kb":
             kb = e.COMPANIES.kb(e.COMPANIES.resolve(args.get("company_id")))
             fids = kb.scope_folder_ids(args.get("folder_id"), args.get("include_subtree", True) is not False)
@@ -107,7 +161,9 @@ class MCPTools:
         if name == "get_conversation":
             sid = args.get("session_id", "")
             turns = [{"time": l.get("time"), "q": l.get("q"), "a": l.get("a"),
-                      "mode": l.get("mode"), "handoff": l.get("handoff")}
+                      "agent_result": l.get("agent_result", ""), "mode": l.get("mode"), "handoff": l.get("handoff"),
+                      "delivery": l.get("delivery", "auto_reply"), "paste_id": l.get("paste_id", ""),
+                      "paste_status": l.get("paste_status", ""), "auto_sent": bool(l.get("auto_sent"))}
                      for l in self._logs() if l.get("session") == sid]
             return {"session_id": sid, "turns": turns}
         if name == "request_handoff":
@@ -120,6 +176,7 @@ class MCPTools:
             today = time.strftime("%Y-%m-%d")
             return {"kb": e.KB.status(), "companies": e.COMPANIES.list_with_counts(), "usage": e.GW.usage,
                     "pending_handoffs": sum(1 for i in e.load_handoffs() if i["status"] == "pending"),
+                    "paste_counts": e.paste_counts(), "agent_auto_send_by_company": e.agent_auto_send_map(),
                     "today_chats": sum(1 for l in logs if (l.get("time") or "").startswith(today)),
                     "total_chats": len(logs),
                     "dict": e.DICT.status() if hasattr(e, "DICT") else None}
@@ -159,7 +216,7 @@ def handle_jsonrpc(tools, req):
     if method == "initialize":
         return ok({"protocolVersion": "2024-11-05",
                    "capabilities": {"tools": {"listChanged": False}},
-                   "serverInfo": {"name": "xiaohan-ai-reply", "version": "1.0.0"}})
+                   "serverInfo": {"name": "xiaohan-ai-reply", "version": "1.5.1"}})
     if method in ("notifications/initialized", "notifications/cancelled"):
         return None
     if method == "ping":
