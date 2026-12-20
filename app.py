@@ -831,7 +831,7 @@ def seed_admin():
     users = load_users()
     if users:
         return
-    salt, h = hash_pw("xiaohan2026")
+    salt, h = hash_pw(os.environ.get("ADMIN_PASSWORD") or "xiaohan2026")
     users.append({"id": "u-admin", "username": "admin", "salt": salt, "pw_hash": h,
                   "role": "admin", "enabled": True, "status": "online",
                   "created": now(), "must_change": True, "last_seen": ""})
