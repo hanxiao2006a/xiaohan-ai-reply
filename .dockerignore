@@ -1,8 +1,4 @@
-data/
 __pycache__/
-**/__pycache__/
-.venv/
-*.pyc
+*.bak*
+data/
 .git/
-.gitignore
-oracle/
